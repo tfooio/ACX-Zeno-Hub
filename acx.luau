@@ -289,6 +289,8 @@ local function bind()
 	need("Data", function() return require(RS.Client.services.ClientDataService).GetStore() end)
 	need("MAX", function() return require(RS.Config.CombatConfig).ATTACK_ORDER.MAX_DISTANCE end)
 	need("CFC", function() return require(RS.Config.ChampionFeedConfig) end)
+	need("BR", function() return require(RS.Shared.BannerRules) end)
+	need("SS", function() return require(RS.Shared.SummonStand) end)
 	need("CLC", function() return require(RS.Shared.ChampionLevelCap) end)
 	need("LC", function() return require(RS.Config.LevelConfig) end)
 	need("ID", function() return require(RS.Shared.ItemDefs) end)
@@ -679,6 +681,116 @@ task.spawn(function()
 	end
 end)
 
+-- ===== DISCORD WEBHOOK =====
+-- Posts an embed after every raid and boss, in the style of the Anime Adventures hub report: author line, "Victory - <title>", a stats line, Rewards/Drops from the
+-- AwardDrops remote, Balances, footer. The URL is typed by the player into the box below and is saved only in the per-account settings in the executor workspace;
+-- it is never part of the script. Needs the executor's request(); only discord.com / discordapp.com webhook URLs (or http://127.0.0.1 for testing) are accepted.
+local wh = Tabs.Settings:AddRightGroupbox("Discord", "message-square")
+wh:AddToggle("WebhookOn", { Text = "Send results to Discord", Default = false, Tooltip = "Posts a report after every raid and boss to the webhook below." })
+wh:AddInput("WebhookUrl", { Text = "Webhook URL", Default = "", Placeholder = "https://discord.com/api/webhooks/...", Finished = true })
+local function validWebhook(url)
+	return type(url) == "string" and (url:match("^https://[%w%.]*discord%.com/api/webhooks/%d+/[%w_%-]+") ~= nil
+		or url:match("^https://[%w%.]*discordapp%.com/api/webhooks/%d+/[%w_%-]+") ~= nil or url:match("^http://127%.0%.0%.1[:/]") ~= nil)
+end
+local function commas(n)
+	local str = tostring(math.floor(n + 0.5))
+	local out = str:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return (out:gsub("^,", ""))
+end
+local function short(n) -- 19.0M style for big numbers
+	if n >= 1e9 then return ("%.1fB"):format(n / 1e9) elseif n >= 1e6 then return ("%.1fM"):format(n / 1e6) elseif n >= 1e4 then return ("%.1fK"):format(n / 1e3) end
+	return commas(n)
+end
+local runDrops, lastOutcome, runStart = {}, nil, nil -- AwardDrops since the last report, newest outcome banner, stats at the start of the run
+local function snapshot()
+	local g = bind()
+	local st = g.Data and g.Data:get("Stats") or {}
+	return { kills = st.TotalKills or 0, damage = st.TotalDamageDealt or 0, t = os.clock() }
+end
+task.spawn(function()
+	task.wait(5)
+	local g = bind()
+	runStart = snapshot()
+	local drops = g.N and g.N.AwardDrops
+	if drops then
+		drops.OnClientEvent:Connect(function(list)
+			if type(list) ~= "table" then return end
+			for _, d in list do
+				if type(d) == "table" and d.dropType == "item" and d.itemId then runDrops[d.itemId] = (runDrops[d.itemId] or 0) + (d.amount or 0) end
+			end
+		end)
+	end
+	local outcome = g.N and g.N.MatchResults_OutcomeBanner
+	if outcome then outcome.OnClientEvent:Connect(function(kind) lastOutcome = tostring(kind) end) end
+end)
+-- the executor's request() double-encodes non-ASCII bodies (found 2026-11-30: "·" arrived as "Â·"), so every such character is sent as a \uXXXX escape
+local function asciiJson(json)
+	return (json:gsub("[\194-\244][\128-\191]*", function(ch)
+		local ok, cp = pcall(utf8.codepoint, ch)
+		if not ok then return "?" end
+		if cp >= 0x10000 then
+			cp -= 0x10000
+			return ("\\u%04x\\u%04x"):format(0xD800 + cp // 1024, 0xDC00 + cp % 1024)
+		end
+		return ("\\u%04x"):format(cp)
+	end))
+end
+local function sendWebhook(payload)
+	local url = Options.WebhookUrl.Value
+	local req = request or http_request
+	if not req then log("ERROR webhook: this executor has no request()") return end
+	local ok, res = pcall(req, { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = asciiJson(game:GetService("HttpService"):JSONEncode(payload)) })
+	if not ok then log("ERROR webhook request", res) return end
+	if not (res.Success or res.StatusCode == 204 or res.StatusCode == 200) then log("ERROR webhook refused", res.StatusCode, tostring(res.Body):sub(1, 120)) end
+end
+-- kind "Raid" | "Boss"; title e.g. "Marines (Tier 1)"; stage e.g. "Stage 3"; victory true/false/nil (unknown)
+local function reportRun(kind, title, stage, victory)
+	if not Toggles.WebhookOn.Value then return end
+	if not validWebhook(Options.WebhookUrl.Value) then log("ERROR webhook: the URL is not a Discord webhook") return end
+	local g = bind()
+	local ok, err = xpcall(function()
+		local now = snapshot()
+		local start = runStart or now
+		local elapsed = math.max(0, now.t - start.t)
+		local names = function(id) local d = g.ID and g.ID.get(id) return d and d.displayName or id end
+		local dropList = {}
+		for id, n in runDrops do dropList[#dropList + 1] = ("%s **x%s**"):format(names(id), commas(n)) end
+		table.sort(dropList)
+		runDrops = {}
+		runStart = now
+		local items = g.Data and g.Data:get("Items") or {}
+		local bal = {}
+		for _, id in { "gems", "gold", "raid_medal", "challenge_key", "voucher", "comet_shard" } do
+			if items[id] ~= nil then bal[#bal + 1] = ("%s **%s**"):format(names(id), commas(items[id])) end
+		end
+		local won = victory == true
+		local line = ("**%s Run** · %s · %d:%02d · %s kills · %s damage"):format(kind, stage ~= "" and stage or "-", elapsed // 60, elapsed % 60, commas(now.kills - start.kills), short(now.damage - start.damage))
+		sendWebhook({
+			username = "Zeno Hub",
+			embeds = { {
+				author = { name = "Anime Champions X" },
+				title = (victory == nil and "Finished" or (won and "Victory" or "Defeat")) .. " - " .. title,
+				description = line,
+				color = victory == nil and 0x5865F2 or (won and 0x2ECC71 or 0xE74C3C),
+				fields = {
+					{ name = "Drops", value = #dropList > 0 and table.concat(dropList, "\n") or "None" },
+					{ name = "Balances", value = #bal > 0 and table.concat(bal, " · ") or "-" },
+				},
+				footer = { text = LP.Name .. " · Zeno Hub" },
+				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+			} },
+		})
+	end, debug.traceback)
+	if not ok then log("ERROR webhook report", err) end
+end
+env.ACXReport = reportRun -- handle for testing from the executor
+wh:AddButton("Send test", function()
+	if not validWebhook(Options.WebhookUrl.Value) then Library:Notify("Paste a Discord webhook URL first.") return end
+	local prev = Toggles.WebhookOn.Value
+	Toggles.WebhookOn:SetValue(true)
+	task.spawn(function() reportRun("Test", "Zeno Hub test", "Stage 1", true) Toggles.WebhookOn:SetValue(prev) end)
+end)
+
 -- ===== AUTO RAID =====
 -- Start = the same two calls the game's Raids window makes (recorded from a real start): Lobby_SetChosenChallenge(raid, tier) then
 -- Lobby_SetReady(true, teamSlot). The game equips that saved team slot itself. Inside the raid the farm fights and the card list votes; after the
@@ -883,6 +995,10 @@ task.spawn(function()
 					-- the Return button is there: raid over (won or lost) -> chest, count, leave
 					claimChests(g)
 					raidsDone += 1
+					local stageText = ""
+					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
+					reportRun("Raid", (Options.RaidChoice.Value or "Raid") .. " (Tier " .. raidTierNumber(g.openedTier and g.openedTier() or 1) .. ")", stageText, lastOutcome == "victory" and true or (lastOutcome == "defeat" and false or nil))
+					lastOutcome = nil
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					task.wait(3) -- let the chest open before leaving
@@ -1042,6 +1158,7 @@ local function bossStep()
 		until handled > 0 or os.clock() > chestDeadline
 		if handled == 0 then log("ERROR boss no chest appeared within 30 s") end
 		task.wait(3) -- rewards settle
+		reportRun("Boss", world:sub(1, 1):upper() .. world:sub(2) .. " boss", "Boss", o.kind == "victory")
 		g.N.MatchResults_SetVote:FireServer("lobby", 1) -- Return
 	elseif game.PlaceId == OVERWORLD_PLACE then
 		if os.clock() < bossBlockedUntil then return end
@@ -1094,6 +1211,69 @@ task.spawn(function()
 	end
 end)
 
+-- ===== AUTO UNLOCK BANNERS =====
+-- Unlocks every world's summon banner that can be unlocked (free: the game's own prompt says "It's free!"). Rule (BannerRules.canUnlock, 2026-11-30): the banner is
+-- not unlocked yet and its world is open (the previous boss is cleared). Call: Network.UnlockBanner:InvokeServer(bannerId), bannerId = the world id
+-- ("pirate", "ninja", ...) from the stand's BannerId attribute (SummonStand.bannerIdOf). We stand next to the stand first, like the player does.
+-- Runs only while Auto Raid and Auto Boss are off, because all three move the character.
+sm:AddToggle("AutoUnlockBanners", { Text = "Auto Unlock Banners", Default = true, Tooltip = "Visits each world's summon spot and unlocks its banner. It is free. Runs only while Auto Raid and Auto Boss are off." })
+local BANNER_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
+local bannerBlockedUntil = {}
+local function findStand(g, id)
+	for _, d in workspace:GetDescendants() do
+		if (d:IsA("Model") or d:IsA("BasePart")) and d:GetAttribute("BannerId") == id then
+			local part = g.SS.partOf(d)
+			if part then return part end
+		end
+	end
+end
+local function unlockStep()
+	if game.PlaceId ~= OVERWORLD_PLACE or Toggles.AutoRaid.Value or Toggles.AutoBoss.Value then return end
+	local g = bind()
+	if not (g.N and g.Data and g.BR and g.SS) then return end
+	local progress = { unlocked = g.Data:get("UnlockedBanners") or {}, cleared = g.Data:get("ClearedBosses") or {} }
+	for _, id in BANNER_WORLDS do
+		if g.BR.canUnlock(id, progress) and (bannerBlockedUntil[id] or 0) < os.clock() then
+			raidBusy = true -- the farm must not drag us away from the stand
+			setBit("claim", "Unlocking the " .. id .. " banner")
+			local root = hrp()
+			if not root then return end
+			local stand = findStand(g, id)
+			if not stand or flatDist(stand.Position, root.Position) > 400 then
+				local ok, err = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, id)
+				if not ok then log("ERROR banner travel", id, err) end
+				task.wait(4)
+				stand, root = findStand(g, id), hrp()
+			end
+			if not (stand and root) then log("ERROR banner stand not found for", id) bannerBlockedUntil[id] = os.clock() + 120 return end
+			local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+			for _ = 1, 60 do
+				if flatDist(stand.Position, root.Position) <= 14 then break end
+				if hum then hum:MoveTo(Vector3.new(stand.Position.X, root.Position.Y, stand.Position.Z)) end
+				task.wait(1)
+			end
+			local dist = math.floor(flatDist(stand.Position, root.Position))
+			local ok, res = pcall(g.N.UnlockBanner.InvokeServer, g.N.UnlockBanner, id)
+			task.wait(1)
+			local nowUnlocked = (g.Data:get("UnlockedBanners") or {})[id]
+			log("INFO banner unlock", id, "dist", dist, "ok", tostring(ok), "res", tostring(res), "unlocked", tostring(nowUnlocked))
+			if not nowUnlocked then bannerBlockedUntil[id] = os.clock() + 300 end
+			return -- one banner per step; the next one is picked up next time
+		end
+	end
+end
+task.spawn(function()
+	task.wait(20)
+	while alive do
+		if Toggles.AutoUnlockBanners.Value then
+			local ok, err = xpcall(unlockStep, debug.traceback)
+			raidBusy = false
+			if not ok then log("ERROR banners", err) task.wait(3) end
+		end
+		task.wait(8)
+	end
+end)
+
 -- ===== ANTI-AFK (always on, no toggle) =====
 local idled = LP.Idled:Connect(function()
 	VirtualUser:CaptureController()
@@ -1102,6 +1282,143 @@ end)
 
 -- ===== MISC =====
 local misc = Tabs.Misc:AddLeftGroupbox("Utility", "wrench")
+
+-- ===== PERFORMANCE =====
+-- Performance Mode (client-side only, nothing is sent to the server): flat colours, no textures, no effects/lights/sounds, decorations removed, and every model that
+-- is not your own character shown as a coloured block of the same size. Playable stays the rule: parts you can stand on or touch, anything tagged, anything with
+-- attributes or a prompt, and everything under a "Behaviour" folder is kept. Turning it off restores quality, lighting and 3D rendering; removed objects come back
+-- after a rejoin. Optional "Turn off 3D rendering" draws nothing at all (black screen). FPS cap uses the executor's setfpscap (0 = unlimited).
+local pf = Tabs.Misc:AddLeftGroupbox("Performance", "gauge")
+pf:AddToggle("PerfMode", { Text = "Performance Mode", Default = false, Tooltip = "Flat colours, no effects, no decorations, other models as coloured blocks. Removed objects return after a rejoin." })
+pf:AddToggle("PerfNo3D", { Text = "Turn off 3D rendering", Default = false, Tooltip = "Black screen. The game keeps running; this saves the most." })
+pf:AddSlider("FpsCap", { Text = "FPS cap (0 = unlimited)", Default = 0, Min = 0, Max = 240, Rounding = 0, Tooltip = "Limits the frame rate. 0 removes the limit." })
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local function applyFps()
+	if setfpscap then
+		local ok, err = pcall(setfpscap, Options.FpsCap.Value)
+		if not ok then log("ERROR fps cap", err) end
+	end
+end
+Options.FpsCap:OnChanged(applyFps)
+task.delay(2, applyFps) -- after the saved config has loaded
+Toggles.PerfNo3D:OnChanged(function()
+	local ok, err = pcall(RunService.Set3dRenderingEnabled, RunService, not Toggles.PerfNo3D.Value)
+	if not ok then log("ERROR 3d rendering", err) end
+end)
+
+local DROP = { Decal = true, Texture = true, SurfaceAppearance = true, ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
+	Highlight = true, PointLight = true, SpotLight = true, SurfaceLight = true, ForceField = true, Explosion = true }
+local perfStats = { parts = 0, blocks = 0, removed = 0, errors = 0 }
+local blocked = setmetatable({}, { __mode = "k" })
+
+local function isCharacterModel(m) return m:IsA("Model") and (m:FindFirstChildOfClass("Humanoid") or m:FindFirstChildOfClass("AnimationController")) ~= nil end
+local function underMine(d) return LP.Character and d:IsDescendantOf(LP.Character) end
+local function inBehaviour(d)
+	local a = d.Parent
+	while a and a ~= workspace do
+		if a.Name == "Behaviour" then return true end
+		a = a.Parent
+	end
+	return false
+end
+local function inCharacter(d) -- part of a unit / enemy / player rig
+	local a = d.Parent
+	while a and a ~= workspace do
+		if isCharacterModel(a) then return true end
+		a = a.Parent
+	end
+	return false
+end
+local function keepPart(d) -- parts that carry behaviour must survive
+	if #d:GetTags() > 0 or next(d:GetAttributes()) ~= nil or inBehaviour(d) then return true end
+	return d:FindFirstChildWhichIsA("ProximityPrompt") ~= nil or d:FindFirstChildWhichIsA("ClickDetector") ~= nil
+end
+local function blockify(model)
+	if blocked[model] or underMine(model) or model:FindFirstChild("PerfBlock") then return end
+	blocked[model] = true
+	local ok, err = pcall(function()
+		local cf, size = model:GetBoundingBox()
+		local primary = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+		if not primary then return end
+		local hue = 0
+		for i = 1, #model.Name do hue = (hue * 31 + model.Name:byte(i)) % 360 end -- one colour per kind of model
+		local block = Instance.new("Part")
+		block.Name = "PerfBlock"
+		block.Size = size
+		block.Color = Color3.fromHSV(hue / 360, 0.55, 0.9)
+		block.Material = Enum.Material.SmoothPlastic
+		block.CastShadow, block.CanCollide, block.CanQuery, block.CanTouch, block.Massless = false, false, false, false, true
+		block.CFrame = cf
+		block.Parent = model
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0, weld.Part1, weld.Parent = primary, block, block
+		for _, p2 in model:GetDescendants() do
+			if p2:IsA("BasePart") and p2 ~= block then p2.Transparency = 1 p2.CastShadow = false end
+		end
+		perfStats.blocks += 1
+	end)
+	if not ok then perfStats.errors += 1 log("ERROR perf blockify", err) end
+end
+local function perfInstance(d)
+	if underMine(d) or d:IsA("Terrain") then return end
+	local cls = d.ClassName
+	if DROP[cls] then
+		d:Destroy()
+		perfStats.removed += 1
+	elseif d:IsA("Sound") then
+		d.Volume = 0
+	elseif d:IsA("BasePart") then
+		perfStats.parts += 1
+		if d:IsA("MeshPart") then d.TextureID = "" d.RenderFidelity = Enum.RenderFidelity.Performance end
+		d.Material, d.Reflectance, d.CastShadow = Enum.Material.SmoothPlastic, 0, false
+		if not d.CanCollide and d.Transparency < 1 and not keepPart(d) and not inCharacter(d) then
+			d:Destroy()
+			perfStats.removed += 1
+		end
+	elseif d:IsA("Model") and isCharacterModel(d) then
+		task.defer(blockify, d)
+	end
+end
+local perfConn, perfSaved
+local function perfOn()
+	perfSaved = perfSaved or {
+		quality = settings().Rendering.QualityLevel, shadows = Lighting.GlobalShadows,
+	}
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	pcall(function() Lighting.GlobalShadows = false end)
+	for _, e in Lighting:GetDescendants() do
+		if e:IsA("PostEffect") or e:IsA("Atmosphere") or e:IsA("Clouds") or e:IsA("Sky") then
+			if e:IsA("PostEffect") then e.Enabled = false else e:Destroy() end
+		end
+	end
+	pcall(function() if sethiddenproperty then sethiddenproperty(workspace.Terrain, "Decoration", false) end end)
+	pcall(function() workspace.Terrain.WaterWaveSize, workspace.Terrain.WaterReflectance = 0, 0 end)
+	perfConn = workspace.DescendantAdded:Connect(function(d) perfInstance(d) end)
+	task.spawn(function() -- sweep what is already there, in slices so the game does not freeze
+		local n = 0
+		for _, d in workspace:GetDescendants() do
+			if not Toggles.PerfMode.Value then return end
+			local ok, err = pcall(perfInstance, d)
+			if not ok then perfStats.errors += 1 log("ERROR perf", err) end
+			n += 1
+			if n % 1500 == 0 then task.wait() end
+		end
+		log("INFO perf sweep done", "parts", perfStats.parts, "blocks", perfStats.blocks, "removed", perfStats.removed, "errors", perfStats.errors)
+	end)
+end
+local function perfOff()
+	if perfConn then perfConn:Disconnect() perfConn = nil end
+	if perfSaved then
+		pcall(function() settings().Rendering.QualityLevel = perfSaved.quality end)
+		pcall(function() Lighting.GlobalShadows = perfSaved.shadows end)
+	end
+end
+Toggles.PerfMode:OnChanged(function()
+	local ok, err = pcall(Toggles.PerfMode.Value and perfOn or perfOff)
+	if not ok then log("ERROR perf toggle", err) end
+end)
+Library:OnUnload(function() if perfConn then perfConn:Disconnect() end pcall(RunService.Set3dRenderingEnabled, RunService, true) end)
 
 -- ===== SETTINGS + per-account autosave =====
 local set = Tabs.Settings:AddLeftGroupbox("Menu", "wrench")
