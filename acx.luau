@@ -428,7 +428,6 @@ sm:AddDropdown("SummonBanner", { Text = "Banner", Values = { "alien", "pirate", 
 sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10" }, Default = 2 })
 sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only, one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
-sm:AddSlider("GemBudget", { Text = "Total to spend (gems)", Default = 1000, Min = 0, Max = 100000, Rounding = 0 })
 sm:AddButton("Reset spent counter", function()
 	spent = 0
 	pcall(writefile, spentFile, "0")
@@ -451,11 +450,6 @@ task.spawn(function()
 				local worst = pullPrice * count -- starts at the 100-gem default; replaced by the real price read back after the first pull
 				if before - worst < Options.GemReserve.Value then
 					setBit("summon", "Summon: stopped at the gem reserve")
-					Toggles.AutoSummon:SetValue(false)
-					return
-				end
-				if spent + worst > Options.GemBudget.Value then
-					setBit("summon", ("Summon: budget used (%d gems)"):format(spent))
 					Toggles.AutoSummon:SetValue(false)
 					return
 				end
@@ -690,6 +684,29 @@ end)
 -- Lobby_SetReady(true, teamSlot). The game equips that saved team slot itself. Inside the raid the farm fights and the card list votes; after the
 -- boss the free chest is opened (OpenChest(ChestId)) and "Return" is pressed.
 local RAID_PLACE = 79755351995296
+
+-- Chests after a raid or a boss (tags/Chest.lua, 2026-11-30): the small chest has no LockKeyItemId; the big one has it and needs one of that item
+-- (or the player is on its LockFreeUserIds list). The small chest is always opened; the big chest only when OpenBigChest is on and a key is held.
+local function claimChests(g) -- returns how many chests were handled (opened, or deliberately left closed)
+	local handled = 0
+	for _, c in game:GetService("CollectionService"):GetTagged("Chest") do
+		local id, keyItem = c:GetAttribute("ChestId"), c:GetAttribute("LockKeyItemId")
+		if id then handled += 1 end
+		if id and type(keyItem) ~= "string" then
+			log("INFO chest opened (small)", id)
+			g.N.OpenChest:FireServer(id)
+		elseif id then
+			local keys = g.Data and (g.Data:get("Items") or {})[keyItem] or 0
+			if Toggles.OpenBigChest.Value and keys > 0 then
+				log("INFO chest opened (big)", id, keyItem, "keys", keys)
+				g.N.OpenChest:FireServer(id)
+			else
+				log("INFO big chest left closed", "toggle", tostring(Toggles.OpenBigChest.Value), "keys", keys)
+			end
+		end
+	end
+	return handled
+end
 local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
 ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid. It costs one raid key. Off: only the free chest is opened." })
 ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
@@ -823,7 +840,6 @@ task.spawn(function()
 	end
 end)
 
-ab:AddToggle("RaidRejoin", { Text = "Rejoin private server after a raid", Default = false, Tooltip = "The raid returns you to a public server. This closes the game so RoDock relaunches it into your private server. Needs RoDock." })
 local raidsFile = ROOT .. "/raids_done_" .. LP.UserId .. ".txt"
 local raidsDone = tonumber(isfile(raidsFile) and readfile(raidsFile)) or 0
 ab:AddButton("Reset raid counter", function()
@@ -846,7 +862,7 @@ local function pressText(text) -- press a visible button by its label, like a cl
 	return false
 end
 
-local overSeen, shutJob
+local overSeen
 task.spawn(function()
 	task.wait(15)
 	while alive do
@@ -865,23 +881,7 @@ task.spawn(function()
 					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
 					overSeen = true
 					-- the Return button is there: raid over (won or lost) -> chest, count, leave
-					-- Two chests (found in tags/Chest.lua 2026-11-30): the small one has no LockKeyItemId; the big one has it and needs one of that item
-					-- (or the player is on its LockFreeUserIds list). The big chest is only opened when the toggle is on and a key is there.
-					for _, c in game:GetService("CollectionService"):GetTagged("Chest") do
-						local id, keyItem = c:GetAttribute("ChestId"), c:GetAttribute("LockKeyItemId")
-						if id and type(keyItem) ~= "string" then
-							log("INFO chest opened (small)", id)
-							g.N.OpenChest:FireServer(id)
-						elseif id then
-							local keys = g.Data and (g.Data:get("Items") or {})[keyItem] or 0
-							if Toggles.OpenBigChest.Value and keys > 0 then
-								log("INFO chest opened (big)", id, keyItem, "keys", keys)
-								g.N.OpenChest:FireServer(id)
-							else
-								log("INFO big chest left closed", "toggle", tostring(Toggles.OpenBigChest.Value), "keys", keys)
-							end
-						end
-					end
+					claimChests(g)
 					raidsDone += 1
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
@@ -893,13 +893,6 @@ task.spawn(function()
 					end
 					task.wait(15)
 				elseif game.PlaceId == OVERWORLD_PLACE then
-					if Toggles.RaidRejoin.Value and raidsDone > 0 and shutJob ~= game.JobId and #game:GetService("Players"):GetPlayers() > 3 then
-						shutJob = game.JobId
-						setBit("raid", "Raid: closing the game so RoDock rejoins the private server")
-						task.wait(2)
-						game:Shutdown()
-						return
-					end
 					local Lobby = require(RS.Client.services.ClientLobbyService)
 					if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return end -- already in a room
 					raidBusy = true
@@ -983,6 +976,121 @@ task.spawn(function()
 		local ok, err = xpcall(dismissPopups, debug.traceback)
 		if not ok then log("ERROR popups", err) task.wait(3) end
 		task.wait(1)
+	end
+end)
+
+-- ===== AUTO BOSS FARM =====
+-- Repeats a cleared world boss for its drops (repeat clears: gold + the NEXT world's fruit, e.g. the Pirate boss gives Elemental Fruit). Verified 2026-11-30:
+-- ChallengeBoss:InvokeServer(worldId) is refused from far away (returned false at 7900 studs) and works within ~12 studs of the gate (Workspace.Maps.*.BossGate,
+-- attribute WorldId); Overworld_Travel:InvokeServer(worldId) moves us to a world. After a fight MatchResults_OutcomeBanner fires ("victory"/"defeat") and the
+-- results vote is MatchResults_SetVote("lobby", ticket 1). A boss results screen only offers Return and Next World (no retry, owner 2026-11-30), so every fight
+-- goes back to the overworld. The chest must be claimed before leaving. ClientHubWarpService.Warp("WorldBoss") moves us next to the gate (Gilbert: 217 -> 66 studs).
+local bs = Tabs.Farm:AddLeftGroupbox("Auto Boss Farm", "skull")
+bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false, Tooltip = "Fights the chosen boss again and again for its gold and fruit. The boss must be cleared once already. Turns Auto Raid off." })
+bs:AddDropdown("BossWorld", { Text = "Boss", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
+Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end end)
+Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end end)
+
+local bossOutcome -- { kind, at } of the newest MatchResults_OutcomeBanner
+task.spawn(function()
+	local g = bind()
+	local ev = g.N and g.N.MatchResults_OutcomeBanner
+	if not ev then log("ERROR boss: MatchResults_OutcomeBanner not found") return end
+	ev.OnClientEvent:Connect(function(kind)
+		bossOutcome = { kind = tostring(kind), at = os.clock() }
+		log("INFO match outcome", tostring(kind))
+	end)
+end)
+
+local function enemyCount(g)
+	local n = 0
+	local ok, err = pcall(function()
+		local me
+		for i, v in g.world:query(g.C.Player) do if v == LP then me = i break end end
+		for i in g.world:query(g.C.CharacterModel):with(g.C.Targetable, g.C.Team):without(g.C.Sealed) do
+			if g.TU.areEntitiesHostile(me, i) then n += 1 end
+		end
+	end)
+	if not ok then log("ERROR boss enemyCount", err) end
+	return n
+end
+
+local function bossGate(world)
+	for _, d in workspace.Maps:GetDescendants() do
+		if d.Name == "BossGate" and d:GetAttribute("WorldId") == world then return d end
+	end
+end
+
+local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
+local function bossStep()
+	local g = bind()
+	if not (g.N and g.world and g.C and g.TU) then return end
+	local world = Options.BossWorld.Value
+	if game.PlaceId == RAID_PLACE then
+		if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+		if not bossOutcome then return end
+		local o = bossOutcome
+		bossOutcome = nil
+		if o.kind == "victory" then bossWins += 1 end
+		log("INFO boss result", o.kind, "wins", bossWins)
+		setBit("raid", ("Boss: %d wins"):format(bossWins))
+		-- the chest spawns some seconds after the result and must be claimed BEFORE leaving (owner, 2026-11-30)
+		local chestDeadline, handled = os.clock() + 30, 0
+		repeat
+			task.wait(2)
+			handled = claimChests(g)
+		until handled > 0 or os.clock() > chestDeadline
+		if handled == 0 then log("ERROR boss no chest appeared within 30 s") end
+		task.wait(3) -- rewards settle
+		g.N.MatchResults_SetVote:FireServer("lobby", 1) -- Return
+	elseif game.PlaceId == OVERWORLD_PLACE then
+		if os.clock() < bossBlockedUntil then return end
+		if Toggles.AutoFeed.Value and os.clock() - bossArrivedAt < 25 then return end -- leave time for Auto Feed
+		local root = hrp()
+		if not root then return end
+		raidBusy = true -- the farm must not drag us away while we walk to the gate
+		setBit("raid", "Boss: walking to the " .. world .. " gate")
+		local gate = bossGate(world)
+		if not gate or flatDist(gate:GetPivot().Position, root.Position) > 400 then
+			local ok, err = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, world)
+			if not ok then log("ERROR boss travel", err) end
+			task.wait(4)
+			gate = bossGate(world)
+			root = hrp()
+		end
+		if not (gate and root) then log("ERROR boss gate not found for", world) bossBlockedUntil = os.clock() + 60 return end
+		local pos = gate:GetPivot().Position
+		if flatDist(pos, root.Position) > 40 then -- warp next to the gate; walking below is only the fallback if the warp is on cooldown or refused
+			local okw, werr = xpcall(require(game:GetService("ReplicatedStorage").Client.services.ClientHubWarpService).Warp, debug.traceback, "WorldBoss", function() end)
+			if not okw then log("ERROR boss warp", werr) end
+			for _ = 1, 8 do
+				task.wait(1)
+				root = hrp() or root
+				if flatDist(pos, root.Position) <= 40 then break end
+			end
+		end
+		local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+		for _ = 1, 60 do
+			if flatDist(pos, root.Position) <= 16 then break end
+			if hum then hum:MoveTo(Vector3.new(pos.X, root.Position.Y, pos.Z + 12)) end
+			task.wait(1)
+		end
+		if flatDist(pos, root.Position) > 25 then log("ERROR boss could not reach the gate, distance", math.floor(flatDist(pos, root.Position))) bossBlockedUntil = os.clock() + 60 return end
+		local ok, res = pcall(g.N.ChallengeBoss.InvokeServer, g.N.ChallengeBoss, world)
+		log("INFO boss challenge", world, tostring(ok), tostring(res))
+		if not (ok and res) then bossBlockedUntil = os.clock() + 120 return end
+		task.wait(20) -- the teleport into the fight
+	end
+end
+task.spawn(function()
+	task.wait(15)
+	while alive do
+		if Toggles.AutoBoss.Value then
+			local ok, err = xpcall(bossStep, debug.traceback)
+			raidBusy = false
+			if not ok then log("ERROR boss", err) task.wait(3) end
+		end
+		task.wait(3)
 	end
 end)
 

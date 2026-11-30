@@ -1,0 +1,3 @@
+# Tools for this repo (rokit). Only what tools/check.luau needs; the version is the one already installed.
+[tools]
+lune = "lune-org/lune@0.11.0"
