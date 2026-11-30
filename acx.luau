@@ -1356,6 +1356,7 @@ end)
 -- A kill/event quest whose counter does not move for 6 min is skipped for 30 min.
 local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
 qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
+qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
 Toggles.AutoQuest:OnChanged(function()
 	if Toggles.AutoQuest.Value then
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
@@ -1397,6 +1398,11 @@ local function questStep()
 	if questStartedBoss and (not frontier or cleared[Options.BossWorld.Value]) then
 		questStartedBoss = false
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+		log("INFO quest: boss cleared, moving on", tostring(Options.BossWorld.Value), "next", tostring(frontier))
+	end
+	if questStartedBoss and Toggles.AutoBoss.Value then -- the boss farm is running: leave the character to it
+		setBit("raid", "Quest: fighting the " .. tostring(Options.BossWorld.Value) .. " boss")
+		return
 	end
 	for i, w in QUEST_WORLDS do
 		if i > 1 and not cleared[QUEST_WORLDS[i - 1]] then break end -- world not open
@@ -1464,6 +1470,24 @@ local function questStep()
 		end
 	end
 	if frontier then -- no quest left that can run: the frontier world's boss opens the next world
+		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
+		-- RepairRules.isRepaired(data.Repaired, id), Network.RepairObject:InvokeServer(id)). That spends gold, so it only happens when "Pay for boss portals" is on.
+		local Repairs = require(RS.Config.Repairs)
+		local def = Repairs.forBossGate(frontier)
+		if def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id) then
+			local gold = (g.Data:get("Items") or {}).gold or 0
+			if Toggles.QuestPayPortals.Value and gold >= def.price and (questSkip[def.id] or 0) < now then
+				questGoWorld(g, def.place and def.place.worldId or frontier)
+				local ok, res = pcall(g.N.RepairObject.InvokeServer, g.N.RepairObject, def.id)
+				log("INFO quest repair", def.id, def.price, tostring(ok), tostring(res))
+				if not (ok and res) then questSkip[def.id] = now + 300 end
+				setBit("raid", "Quest: repaired " .. def.id)
+				return
+			end
+			setBit("raid", ("Quest: the %s boss portal costs %s gold%s"):format(frontier, commas(def.price),
+				Toggles.QuestPayPortals.Value and (gold < def.price and " (not enough gold)" or "") or " - turn on Pay for boss portals"))
+			return
+		end
 		if not Toggles.AutoBoss.Value then
 			Options.BossWorld:SetValue(frontier)
 			questStartedBoss = true
