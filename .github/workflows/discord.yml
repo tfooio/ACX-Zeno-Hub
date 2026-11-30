@@ -1,0 +1,14 @@
+name: Discord update log
+on:
+  push:
+    branches: [main]
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post the commit messages to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+        run: python3 tools/discord_update.py

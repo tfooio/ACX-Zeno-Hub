@@ -308,6 +308,7 @@ local function bind()
 	need("CLC", function() return require(RS.Shared.ChampionLevelCap) end)
 	need("LC", function() return require(RS.Config.LevelConfig) end)
 	need("ID", function() return require(RS.Shared.ItemDefs) end)
+	need("CR", function() return require(RS.Shared.ChampionRules) end)
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -671,6 +672,60 @@ task.spawn(function()
 			if not ok then log("ERROR feed", err) task.wait(3) end
 		end
 		task.wait(3)
+	end
+end)
+
+-- ===== AUTO STAR-UP =====
+-- Fuses duplicate champions into one to give it a star (+25% stats per star, max 2, ChampionConfig.MAX_STARS). The game's own helpers decide everything:
+-- ChampionRules.autoFill(champions, targetUid, isEquipped, {}) picks the copies (never an equipped champion), ChampionRules.planStarUp(...) says whether they are
+-- enough, then Network.FuseChampion:InvokeServer(targetUid, copyUids) (ClientAscendService, 2026-11-30). Needs the Ascension Machine repaired and the overworld
+-- (inventory is refused inside raids). The copies are used up, so it is a toggle that is off by default; one fuse per step.
+local su = Tabs.Units:AddRightGroupbox("Auto Star-Up", "star")
+su:AddToggle("AutoStarUp", { Text = "Auto Star-Up", Default = false, Tooltip = "Fuses duplicate champions into a star (+25% stats each, max 2 stars). The copies are used up. Needs the Ascension Machine." })
+su:AddDropdown("StarUpWho", { Text = "Champions", Values = { "Team only", "All champions" }, Default = 1, Tooltip = "Team only: stars go to the champions you have equipped. All: any champion with enough copies, team first." })
+local starBlockedUntil = {}
+local function starUpStep(uids)
+	if game.PlaceId ~= OVERWORLD_PLACE then return false end
+	local g = bind()
+	if not (g.N and g.Data and g.CR) then return false end
+	if not (g.Data:get("Repaired") or {}).ascension_machine then return false end
+	local champs, eq = g.Data:get("Champions") or {}, g.Data:get("EquippedChampions") or {}
+	local isEq = function(u) return table.find(eq, u) ~= nil end
+	for _, uid in uids do
+		local c = champs[uid]
+		if c and (starBlockedUntil[uid] or 0) < os.clock() and not g.CR.starUpBlock(c) then
+			local copies = g.CR.autoFill(champs, uid, isEq, {})
+			if copies and #copies > 0 and g.CR.planStarUp(champs, uid, copies, isEq) then
+				local ok, res = pcall(g.N.FuseChampion.InvokeServer, g.N.FuseChampion, uid, copies)
+				if ok and type(res) == "table" and res.success then
+					log(("INFO star-up %s #%s stars %d -> %d using %d copies"):format(c.id, uid:sub(-4), c.stars or 0, (c.stars or 0) + 1, #copies))
+					setBit("claim", ("Star-up: %s"):format(c.id))
+					return true
+				end
+				starBlockedUntil[uid] = os.clock() + 300
+				log("ERROR star-up refused", c.id, ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res))
+			end
+		end
+	end
+	return false
+end
+local function starUpTargets(all)
+	local g = bind()
+	local list, seen = {}, {}
+	for _, uid in g.Data and g.Data:get("EquippedChampions") or {} do list[#list + 1] = uid seen[uid] = true end
+	if all then
+		for uid in g.Data and g.Data:get("Champions") or {} do if not seen[uid] then list[#list + 1] = uid end end
+	end
+	return list
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.AutoStarUp.Value then
+			local ok, err = xpcall(function() starUpStep(starUpTargets(Options.StarUpWho.Value == "All champions")) end, debug.traceback)
+			if not ok then log("ERROR star-up", err) task.wait(3) end
+		end
+		task.wait(1)
 	end
 end)
 
@@ -1213,7 +1268,17 @@ end
 local function dismissPopups()
 	local view = workspace.CurrentCamera.ViewportSize
 	for _, l in LP.PlayerGui:GetDescendants() do
-		if l:IsA("TextLabel") and l.TextTransparency < 0.5 and (l.Text:find("^Click to continue") or l.Text:find("^Tap to continue")) and isShown(l) then
+		-- "Pin <quest>? You can pin up to 3 quests" appears after a quest is accepted while 3 are pinned. Pins only choose what the on-screen tracker shows (quest
+		-- progress does not depend on them), so answer "Don't pin" and keep the player's own pins (owner, 2026-11-30).
+		if l:IsA("TextLabel") and l.Text:find("^Don.t pin") and isShown(l) then
+			local b = l
+			while b and b ~= LP.PlayerGui and not b:IsA("GuiButton") do b = b.Parent end
+			if b and b ~= LP.PlayerGui then
+				log("INFO quest pin popup: Don't pin")
+				pressButton(b)
+				task.wait(0.5)
+			end
+		elseif l:IsA("TextLabel") and l.TextTransparency < 0.5 and (l.Text:find("^Click to continue") or l.Text:find("^Tap to continue")) and isShown(l) then
 			local b = l
 			while b and b ~= LP.PlayerGui and not b:IsA("GuiButton") do b = b.Parent end
 			if b == LP.PlayerGui then -- the label is not inside a button: use the screen-sized button of the same window
@@ -1491,7 +1556,8 @@ local function questStep()
 			questGoWorld(g, frontier)
 			-- fruit to the hard cap on the team (owner's pick, 2026-11-30); one feed per step, cheapest fruit first, never more than the game says is needed
 			local fed = feedStep(g.Data:get("EquippedChampions") or {}, true)
-			setBit("raid", ("Quest: leveling up (%s), %s boss retry in %d min"):format(fed and "feeding fruit" or "farming", frontier, math.ceil((bossRetryAt - now) / 60)))
+			local starred = not fed and starUpStep(starUpTargets(false)) -- team stars from duplicates (owner's pick, 2026-11-30)
+			setBit("raid", ("Quest: leveling up (%s), %s boss retry in %d min"):format(fed and "feeding fruit" or (starred and "star-up" or "farming"), frontier, math.ceil((bossRetryAt - now) / 60)))
 			return
 		end
 		local Repairs = require(RS.Config.Repairs)
