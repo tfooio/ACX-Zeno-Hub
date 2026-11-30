@@ -16,6 +16,10 @@ local function gameReady()
 	return sawLoading or os.clock() - startedAt > 3 -- places entered by a teleport show no loading screen; on a fresh join it already exists when this runs
 end
 local function waitReady() while not gameReady() do task.wait(0.25) end end
+-- Settings whose drop-down list is only filled some seconds after the config is loaded (raid tier labels depend on the opened tier, champion and fruit lists on what is
+-- owned). A saved choice is not in the list yet when SaveManager:Load runs, so it was dropped and the next autosave overwrote it with the default (the raid tier fell back
+-- to "1 (open)", Auto Feed's picks were lost). The saved values are kept here and applied when the list is built; autosaving waits until they are (see the end of the file).
+local pendingRestore = {}
 
 if game.GameId ~= 10778033190 then -- Anime Champions X only (the lobby, hub and every instance share this GameId)
 	warn("[Zeno Hub] This script only runs in Anime Champions X.")
@@ -629,6 +633,11 @@ local function refreshFeedLists()
 	for opt, values in { FeedUnits = labels, FeedFruit = fruit } do
 		local keep = {}
 		for k in Options[opt].Value do if table.find(values, k) then keep[k] = true end end
+		local want = pendingRestore[opt] -- the saved picks, applied once the list holds them
+		if want and #values > 0 then
+			pendingRestore[opt] = nil
+			if type(want) == "table" then for k, b in want do if b and table.find(values, k) then keep[k] = true end end end
+		end
 		Options[opt]:SetValues(values)
 		Options[opt]:SetValue(keep)
 	end
@@ -1107,6 +1116,14 @@ task.spawn(function()
 					values[#values + 1] = t <= opened and (t .. " (open)") or (t .. " (locked)")
 					if keep ~= "Highest" and keep ~= AUTO_TIER and tonumber(keep:match("^%d+")) == t then keep = values[#values] end -- the label changes when the tier opens
 				end
+				local want = pendingRestore.RaidTier -- the saved choice, applied now that its label exists ("2 (open)" only exists once tier 2 is open)
+				if want then
+					pendingRestore.RaidTier = nil
+					local n = tonumber(tostring(want):match("^%d+"))
+					for _, lbl in values do
+						if lbl == want or (n and tonumber(lbl:match("^%d+")) == n) then keep = lbl break end
+					end
+				end
 				Options.RaidTier:SetValues(values)
 				Options.RaidTier:SetValue(keep)
 				log("INFO raid tiers open", opened)
@@ -1502,14 +1519,27 @@ end)
 local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
 qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
-Toggles.AutoQuest:OnChanged(function()
-	if not Toggles.AutoQuest.Value then questWant = nil end
-	if Toggles.AutoQuest.Value then
+qa:AddToggle("AutoSideQuest", { Text = "Auto Side Quest", Default = false, Tooltip = "Does the quest lines that are not a world's main line (earlier world first), with the same steps as Auto Quest. Quests that need a game pass are skipped. Turns Auto Quest, Auto Raid and Auto Boss off." })
+Toggles.AutoSideQuest:OnChanged(function()
+	if not Toggles.AutoSideQuest.Value then questWant = nil if not Toggles.AutoQuest.Value then questAutoAttackOff() end end
+	if Toggles.AutoSideQuest.Value then
+		if Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
 	end
 end)
-Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end end)
+Toggles.AutoQuest:OnChanged(function()
+	if not Toggles.AutoQuest.Value then questWant = nil if not Toggles.AutoSideQuest.Value then questAutoAttackOff() end end
+	if Toggles.AutoQuest.Value then
+		if Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
+		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+	end
+end)
+Toggles.AutoRaid:OnChanged(function()
+	if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
+	if Toggles.AutoRaid.Value and Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
+end)
 local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
 local SUPPORTED_KILL = { kill = true, event = true, collect = true, stat = true } -- stat (e.g. total kills) fills up by farming -- collect = the item drops from kills of obj.from (water_shinobi 30%, pity after 4), so it is farmed like a kill
@@ -1619,6 +1649,13 @@ local function questFind(g, RS, Q, QL, qid, idx, obj)
 end
 local questGuards, questGuardsSince = {}, {} -- questId -> position of the quest item whose guards are being cleared / when that started
 local questCurrent -- the quest being handled; if its handler errors it is skipped for 10 min so the quests behind it still run
+local questAutoAttack, questNeedAA = false, false -- the game's Auto Attack: is it on because of a quest / does the quest in hand need it
+local function questAutoAttackOff()
+	if not questAutoAttack then return end
+	questAutoAttack = false
+	local g = bind()
+	if g.N and g.N.SetAutoAttack then g.N.SetAutoAttack:FireServer(false) log("INFO quest: the game's Auto Attack is off again") end
+end
 -- Mission objective (UNVERIFIED live when written): the game's Go button warps to the giver (HubWarp.npc), then Lobby.OpenMission(missionId) = Lobby_SetChosenMission,
 -- and the run starts with Lobby.SetReady(true, 1) like a raid. The mission is a fight in the instance place; winning it once meets the objective. The hub reloads in the
 -- instance, so which mission is running is kept in a file; there Auto Farm fights, and on the result the chest is opened and "lobby" (Return) is voted.
@@ -1654,7 +1691,7 @@ local function questInstanceStep()
 	pcall(writefile, questMissionFile, "")
 	g.N.MatchResults_SetVote:FireServer("lobby", 1)
 end
-local function questStep()
+local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
 	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
 	local g = bind()
@@ -1669,19 +1706,40 @@ local function questStep()
 	for i, w in QUEST_WORLDS do
 		if (i == 1 or cleared[QUEST_WORLDS[i - 1]]) and not cleared[w] then frontier = w break end
 	end
-	if questStartedBoss and (not frontier or cleared[Options.BossWorld.Value]) then
+	if not side and questStartedBoss and (not frontier or cleared[Options.BossWorld.Value]) then
 		questStartedBoss = false
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
 		log("INFO quest: boss cleared, moving on", tostring(Options.BossWorld.Value), "next", tostring(frontier))
 	end
-	if questStartedBoss and Toggles.AutoBoss.Value then -- the boss farm is running: leave the character to it
+	if not side and questStartedBoss and Toggles.AutoBoss.Value then -- the boss farm is running: leave the character to it
 		setBit("raid", "Quest: fighting the " .. tostring(Options.BossWorld.Value) .. " boss")
 		return
 	end
-	for i, w in QUEST_WORLDS do
-		if i > 1 and not cleared[QUEST_WORLDS[i - 1]] then break end -- world not open
-		for _, line in Q.worldLines(w) do
-			if not line.postWorld then
+	-- which lines to work through: main = the non-postWorld lines of every open world, world order; side = every other line that is not a daily, ordered by the world its
+	-- first quest belongs to (earlier world first; lines with no world first). A line whose quests are offered only later (opensAfter, world not open) is skipped by the offer check.
+	local entries = {}
+	if side then
+		for id, line in Q.getAllLines() do
+			if not line.daily then
+				local lw = Q.worldOf(line.quests[1])
+				local isMain = false
+				if lw then for _, l in Q.worldLines(lw) do if l.id == id and not l.postWorld then isMain = true end end end
+				if not isMain then entries[#entries + 1] = { line = line, w = lw or QUEST_WORLDS[1], order = table.find(QUEST_WORLDS, lw or "") or 0 } end
+			end
+		end
+		table.sort(entries, function(a, b) if a.order ~= b.order then return a.order < b.order end return a.line.id < b.line.id end)
+	else
+		for i, w in QUEST_WORLDS do
+			if i > 1 and not cleared[QUEST_WORLDS[i - 1]] then break end -- world not open
+			for _, line in Q.worldLines(w) do
+				if not line.postWorld then entries[#entries + 1] = { line = line, w = w } end
+			end
+		end
+	end
+	for _, e in entries do
+		local line, w = e.line, e.w
+		do
+			do
 				local qid = line.quests[(claimed[line.id] or 0) + 1]
 				questCurrent = qid
 				if qid and (questSkip[qid] or 0) < now then
@@ -1793,6 +1851,16 @@ local function questStep()
 							local want = (obj.kind == "kill" and (obj.enemyId and { enemyId = obj.enemyId } or (obj.enemyElement and { element = obj.enemyElement })))
 								or (obj.kind == "collect" and obj.from and { enemyId = obj.from }) or nil
 							questWant = want or nil
+							-- "kill N enemies with Auto Attack" (daireb_quests_2): the kills only count while the game's own Auto Attack is on (Network.SetAutoAttack:FireServer(true),
+							-- verified 2026-11-30: 0 -> 9 in 25 s). It is switched off again as soon as no quest needs it.
+							if obj.kind == "event" and obj.event == "auto_attack_kill" then
+								questNeedAA = true
+								if not questAutoAttack then
+									g.N.SetAutoAttack:FireServer(true)
+									questAutoAttack = true
+									log("INFO quest: the game's Auto Attack is on for", qid)
+								end
+							end
 							local where = obj.enemyWorld or Q.worldOf(qid) or w
 							local attr = require(RS.Config.OverworldMode).CurrentWorldAttribute
 							if LP:GetAttribute(attr) ~= where then
@@ -1815,6 +1883,7 @@ local function questStep()
 			end
 		end
 	end
+	if side then setBit("raid", "Side quests: nothing left that can run now") return end
 	if frontier then -- no quest left that can run: the frontier world's boss opens the next world
 		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
 		-- RepairRules.isRepaired(data.Repaired, id), Network.RepairObject:InvokeServer(id)). That spends gold, so it only happens when "Pay for boss portals" is on.
@@ -1863,9 +1932,11 @@ end
 task.spawn(function()
 	waitReady()
 	while alive do
-		if Toggles.AutoQuest.Value then
+		if Toggles.AutoQuest.Value or Toggles.AutoSideQuest.Value then
 			questCurrent = nil
-			local ok, err = xpcall(questStep, debug.traceback)
+			questNeedAA = false
+			local ok, err = xpcall(questStep, debug.traceback, Toggles.AutoSideQuest.Value)
+			if game.PlaceId == OVERWORLD_PLACE and not questNeedAA then questAutoAttackOff() end
 			if not ok then
 				log("ERROR quest", questCurrent, err)
 				if questCurrent then questSkip[questCurrent] = os.clock() + 600 end
@@ -2183,8 +2254,8 @@ task.delay(2, function() applyOpacity(Options.UiOpacity.Value / 100) end) -- aft
 
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
-SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+-- Everything is saved, colours and menu key included; only the theme/config pickers (lists of files, not settings) are left out.
+SaveManager:SetIgnoreIndexes({ "ThemeManager_ThemeList", "ThemeManager_CustomThemeList", "ThemeManager_CustomThemeName", "ThemeManager_ThemeJSON" })
 ThemeManager:SetFolder(ROOT)
 SaveManager:SetFolder(ROOT)
 SaveManager:SetSubFolder(tostring(LP.UserId)) -- one config folder per account
@@ -2192,21 +2263,43 @@ SaveManager:BuildConfigSection(Tabs.Settings)
 ThemeManager:ApplyToTab(Tabs.Settings)
 
 local AUTO = "autosave"
-if isfile(ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json") then
+local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json"
+if isfile(autoPath) then
 	local ok, err = SaveManager:Load(AUTO)
 	if not ok then log("ERROR autosave load", err) end
+	-- remember the saved value of the drop-downs that are filled in later (see pendingRestore at the top)
+	local okj, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(autoPath)) end)
+	local fileRaid, fileTier
+	if okj and type(data) == "table" then for _, o in data.objects or {} do if o.idx == "AutoRaid" then fileRaid = o.value elseif o.idx == "RaidTier" then fileTier = o.value end end end
+	task.delay(3, function() -- diagnostic: what the file held versus what the hub shows after the (deferred) load
+		log("INFO autosave: file AutoRaid", tostring(fileRaid), "RaidTier", tostring(fileTier), "| live AutoRaid", tostring(Toggles.AutoRaid.Value), "RaidTier", tostring(Options.RaidTier.Value))
+	end)
+	if okj and type(data) == "table" then
+		for _, o in data.objects or {} do
+			if (o.idx == "RaidTier" or o.idx == "FeedUnits" or o.idx == "FeedFruit") and o.value ~= nil then
+				if type(o.value) ~= "table" or next(o.value) ~= nil then pendingRestore[o.idx] = o.value end
+			end
+		end
+	end
+end
+local function mayAutosave() -- never write the defaults over a saved value that has not been restored yet (gives up after 2 minutes), nor a half torn-down config
+	if not (Options.AutoRaid and Toggles.AutoRaid and Options.RaidTier) then return false end
+	return next(pendingRestore) == nil or os.clock() - startedAt > 120
 end
 task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine for a handful of settings
 	while alive do
 		task.wait(5)
-		local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
-		if not ok then log("ERROR autosave", err) end
+		if mayAutosave() then
+			local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
+			if not ok then log("ERROR autosave", err) end
+		end
 	end
 end)
 
 local function unload()
 	alive = false
-	pcall(SaveManager.Save, SaveManager, AUTO)
+	-- No save here: by the time Library:Unload() calls this the settings are already torn down, so it wrote an almost empty file and the next start lost everything
+	-- (found 2026-11-30). The 5 s autosave keeps the file current.
 	idled:Disconnect()
 	env.ACXUnload = nil
 end
