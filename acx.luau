@@ -470,7 +470,7 @@ local spent = tonumber(isfile(spentFile) and readfile(spentFile)) or 0
 local pullPrice = 100 -- gems per pull until the first real pull shows the actual price
 sm:AddToggle("AutoSummon", {
 	Text = "Auto Summon",
-	Tooltip = "Summons from anywhere until the gem budget is used up or gems would drop below the reserve, then switches itself off.",
+	Tooltip = "Summons from anywhere until your gems would drop below the reserve, then switches itself off.",
 	Default = false,
 })
 sm:AddDropdown("SummonBanner", { Text = "Banner", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
@@ -1660,9 +1660,30 @@ end
 -- and the run starts with Lobby.SetReady(true, 1) like a raid. The mission is a fight in the instance place; winning it once meets the objective. The hub reloads in the
 -- instance, so which mission is running is kept in a file; there Auto Farm fights, and on the result the chest is opened and "lobby" (Return) is voted.
 local questMissionFile = ROOT .. "/quest_mission_" .. LP.UserId .. ".txt"
+-- Lost missions are remembered in a file (the hub reloads in every place, so an in-memory skip timer is gone by the time the overworld loads again; pirate_deeper_dig was
+-- retried at once, twice, 2026-11-30). Two defeats of one mission within 30 minutes pause it for the rest of that half hour.
+local questLossFile = ROOT .. "/quest_losses_" .. LP.UserId .. ".txt"
+local function questLosses(id)
+	local n = 0
+	for line in (isfile(questLossFile) and readfile(questLossFile) or ""):gmatch("[^\n]+") do
+		local mid, t = line:match("^(%S+) (%d+)$")
+		if mid == id and os.time() - tonumber(t) < 1800 then n += 1 end
+	end
+	return n
+end
+local function questAddLoss(id)
+	local keep = {}
+	for line in (isfile(questLossFile) and readfile(questLossFile) or ""):gmatch("[^\n]+") do
+		local _, t = line:match("^(%S+) (%d+)$")
+		if t and os.time() - tonumber(t) < 1800 then keep[#keep + 1] = line end
+	end
+	keep[#keep + 1] = id .. " " .. os.time()
+	pcall(writefile, questLossFile, table.concat(keep, "\n") .. "\n")
+end
 local function questMissionStart(g, RS, Q, QL, qid, obj, ctx)
 	local Lobby = require(RS.Client.services.ClientLobbyService)
 	if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return false, "already in a room" end
+	if questLosses(obj.missionId) >= 2 then return false, "lost twice in the last 30 minutes, waiting" end
 	local m = require(RS.Config.Missions).get(obj.missionId)
 	if not (m and QL.holdsMission(m.id, ctx)) then return false, "mission not offered yet" end
 	questGoWorld(g, m.worldId)
@@ -1685,6 +1706,7 @@ local function questInstanceStep()
 	local outcome = lastOutcome
 	lastOutcome = nil
 	log("INFO quest mission result", id, outcome)
+	if outcome ~= "victory" then questAddLoss(id) end
 	local g = bind()
 	task.wait(2)
 	pcall(claimChests, g)
