@@ -1,5 +1,6 @@
 -- Dev heartbeat: every 5 s writes "unixtime|PlaceVersion|PlaceId|JobId|place name" to workspace/AnimeChampionsX/status.txt.
 -- A watcher outside Roblox reads it to notice the release (place name loses [COUNTDOWN] / version changes) or a dead client.
+if game.GameId ~= 10778033190 then return end -- Anime Champions X only
 local g = getgenv()
 g.ACXHeartbeat = (g.ACXHeartbeat or 0) + 1 -- re-running replaces the old loop
 local me = g.ACXHeartbeat

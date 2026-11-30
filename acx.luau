@@ -5,6 +5,11 @@ local VirtualUser = game:GetService("VirtualUser")
 local LP = Players.LocalPlayer
 local env = getgenv()
 
+if game.GameId ~= 10778033190 then -- Anime Champions X only (the lobby, hub and every instance share this GameId)
+	warn("[Zeno Hub] This script only runs in Anime Champions X.")
+	return
+end
+
 if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old copy
 
 local REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/67c9cde7647456d60eec215257e938fbbe8688be/"
@@ -90,13 +95,19 @@ local Tabs = {
 local main = Tabs.Main:AddLeftGroupbox("Farm", "swords")
 local info = Tabs.Main:AddRightGroupbox("Status", "info")
 local status = info:AddLabel("Auto Farm: off", true)
-local lastStatus = "Auto Farm: off"
-local function setStatus(text) -- only on change, and never let a label error stop the farm loop
-	if text ~= lastStatus then
-		lastStatus = text
-		pcall(status.SetText, status, text)
+local bits = { farm = "Auto Farm: off", summon = "", claim = "" }
+local lastStatus = bits.farm
+local function setBit(key, text) -- one status box for every feature; only touches the label on change, and never lets a label error stop a loop
+	bits[key] = text
+	local out = bits.farm
+	if bits.summon ~= "" then out ..= "\n" .. bits.summon end
+	if bits.claim ~= "" then out ..= "\n" .. bits.claim end
+	if out ~= lastStatus then
+		lastStatus = out
+		pcall(status.SetText, status, out)
 	end
 end
+local function setStatus(text) setBit("farm", text) end
 main:AddToggle("AutoFarm", {
 	Text = "Auto Farm",
 	Tooltip = "Orders your team to attack the best enemy pack, uses abilities, and teleports to enemies that are out of range.",
@@ -107,6 +118,7 @@ main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, De
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
 
+local OVERWORLD_PLACE = 78266264678775 -- hub + Blue Planet; boss and stage fights run in other place instances
 local G -- the game's own modules, bound on first use so the hub still loads in places that lack them
 local function bind()
 	if G then return G end
@@ -157,8 +169,9 @@ local function farmStep()
 	end
 	local list, seen = {}, {}
 	for i in g.world:query(g.C.CharacterModel):with(g.C.Targetable, g.C.Team):without(g.C.Sealed) do
-		-- never pull the world boss by accident: it is a separate challenge and wipes an under-levelled team
-		if g.TU.areEntitiesHostile(me, i) and not g.world:has(i, g.C.OverworldBoss) and not g.world:has(i, g.C.BossFight) then
+		-- in the overworld never pull the world boss by accident (a separate challenge); inside a boss/stage instance fight everything
+		local protected = game.PlaceId == OVERWORLD_PLACE and (g.world:has(i, g.C.OverworldBoss) or g.world:has(i, g.C.BossFight))
+		if g.TU.areEntitiesHostile(me, i) and not protected then
 			local pack = g.Packs.packOf(i)
 			if pack and not seen[pack] and g.Packs.isLivePack(pack) then
 				seen[pack] = true
@@ -195,6 +208,107 @@ task.spawn(function()
 			if not ok then warn("[Zeno Hub] farm:", err) end
 		end
 		task.wait(1)
+	end
+end)
+
+-- ===== AUTO SUMMON =====
+-- PullFromBanner works from anywhere and has no reveal animation; the gem budget survives rejoins (saved per account).
+local sm = Tabs.Main:AddLeftGroupbox("Auto Summon", "sparkles")
+local spentFile = ROOT .. "/summon_spent_" .. LP.UserId .. ".txt"
+local spent = tonumber(isfile(spentFile) and readfile(spentFile)) or 0
+local pullPrice = 100 -- gems per pull until the first real pull shows the actual price
+sm:AddToggle("AutoSummon", {
+	Text = "Auto Summon",
+	Tooltip = "Summons from anywhere until the gem budget is used up or gems would drop below the reserve, then switches itself off.",
+	Default = false,
+})
+sm:AddDropdown("SummonBanner", { Text = "Banner", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
+sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10" }, Default = 2 })
+sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only, one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
+sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
+sm:AddSlider("GemBudget", { Text = "Total to spend (gems)", Default = 1000, Min = 0, Max = 100000, Rounding = 0 })
+sm:AddButton("Reset spent counter", function()
+	spent = 0
+	pcall(writefile, spentFile, "0")
+	setBit("summon", "Summon: counter reset")
+end)
+
+task.spawn(function()
+	while alive do
+		if Toggles.AutoSummon.Value then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not g then return end
+				local banner, count = Options.SummonBanner.Value, tonumber(Options.SummonCount.Value)
+				if not (g.Data:get("UnlockedBanners") or {})[banner] then
+					setBit("summon", "Summon: unlock the " .. banner .. " banner in game first")
+					return
+				end
+				local items = g.Data:get("Items") or {}
+				local before = items.gems or 0
+				local worst = pullPrice * count -- starts at the 100-gem default; replaced by the real price read back after the first pull
+				if before - worst < Options.GemReserve.Value then
+					setBit("summon", "Summon: stopped at the gem reserve")
+					Toggles.AutoSummon:SetValue(false)
+					return
+				end
+				if spent + worst > Options.GemBudget.Value then
+					setBit("summon", ("Summon: budget used (%d gems)"):format(spent))
+					Toggles.AutoSummon:SetValue(false)
+					return
+				end
+				local booster = Options.SummonBooster.Value
+				if booster == "None" or count ~= 10 or (items[booster] or 0) < 1 then booster = nil end
+				local pulled, res = pcall(g.N.PullFromBanner.InvokeServer, g.N.PullFromBanner, banner, count, booster)
+				task.wait(1)
+				if pulled and res then
+					local cost = math.max(0, before - ((g.Data:get("Items") or {}).gems or before))
+					if cost > 0 then pullPrice = cost / count end
+					spent += cost
+					pcall(writefile, spentFile, tostring(spent))
+					setBit("summon", ("Summon: spent %d gems"):format(spent))
+				else
+					setBit("summon", "Summon: pull refused")
+					task.wait(5)
+				end
+			end, debug.traceback)
+			if not ok then warn("[Zeno Hub] summon:", err) end
+		end
+		task.wait(2)
+	end
+end)
+
+-- ===== AUTO CLAIM =====
+local cl = Tabs.Main:AddRightGroupbox("Auto Claim", "gift")
+cl:AddToggle("AutoClaim", {
+	Text = "Auto Claim",
+	Tooltip = "Every 30 s claims finished quests, Champion Pass rewards, milestones and the daily bonus.",
+	Default = true,
+})
+local function claimAll()
+	local g = bind()
+	if not g then return end
+	local function try(name, ...)
+		local r = g.N[name]
+		pcall(r.InvokeServer, r, ...)
+	end
+	try("ClaimAllSeasonPass")
+	try("ClaimAllMilestones")
+	try("ClaimDailyBonus")
+	for id in g.Data:get("QuestProgress") or {} do -- refused politely until the quest is complete
+		try("ClaimQuest", id)
+		task.wait(0.3)
+	end
+	setBit("claim", "Last claim: " .. os.date("%H:%M:%S"))
+end
+task.spawn(function()
+	task.wait(10)
+	while alive do
+		if Toggles.AutoClaim.Value then
+			local ok, err = xpcall(claimAll, debug.traceback)
+			if not ok then warn("[Zeno Hub] claim:", err) end
+		end
+		task.wait(30)
 	end
 end)
 
