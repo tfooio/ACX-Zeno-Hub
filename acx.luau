@@ -268,6 +268,7 @@ main:AddToggle("AutoFarm", {
 main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1 })
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
+main:AddToggle("AutoCollect", { Text = "Auto Collect", Tooltip = "Picks up dropped coins and items from where you stand, no walking. Drops vanish after 60 s, so this keeps them.", Default = false })
 
 local OVERWORLD_PLACE = 78266264678775 -- hub + Blue Planet; boss and stage fights run in other place instances
 local G = {} -- the game's own modules, each bound on its own (a wrong path logs once and only disables what needs it)
@@ -507,6 +508,33 @@ task.spawn(function()
 			if not ok then log("ERROR claim", err) task.wait(3) end
 		end
 		task.wait(30)
+	end
+end)
+
+-- ===== AUTO COLLECT =====
+-- The client collects a drop within 15-20 studs, or from anywhere once the stage has no enemies left; a drop expires 60 s after it spawns (DropPhysics, 2026-11-30).
+-- It then fires Network.ClaimDrop:FireServer(dropId). VERIFIED live 2026-11-30: firing it for a drop 97 studs away paid +546 gold (farm paused, idle delta 0),
+-- the same id a second time paid 0 (the server counts each id once; all pieces of a burst share one id). So no walking is needed.
+local claimedDrops = {} -- dropId -> os.clock() it was sent
+task.spawn(function()
+	task.wait(10)
+	while alive do
+		if Toggles.AutoCollect.Value then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not (g.world and g.C and g.C.Drop and g.C.DropInfo and g.N and g.N.ClaimDrop) then return end
+				local now = os.clock()
+				for _, info in g.world:query(g.C.DropInfo):with(g.C.Drop) do
+					if info.id and not claimedDrops[info.id] and now >= info.pickupAt and info.state ~= "collected" then
+						claimedDrops[info.id] = now
+						g.N.ClaimDrop:FireServer(info.id)
+					end
+				end
+				for id, t in claimedDrops do if now - t > 90 then claimedDrops[id] = nil end end
+			end, debug.traceback)
+			if not ok then log("ERROR collect", err) task.wait(3) end
+		end
+		task.wait(0.5)
 	end
 end)
 
