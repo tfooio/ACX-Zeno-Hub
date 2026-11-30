@@ -50,7 +50,7 @@ local function log(...)
 		appendfile(logFile, ("%s %s\n"):format(os.date("%H:%M:%S"), msg))
 	end)
 end
-log("INFO load", "place", game.PlaceId, "job", game.JobId, "identity", getthreadidentity and getthreadidentity() or "?")
+log("INFO load", "place", game.PlaceId, "job", game.JobId, "identity", getthreadidentity and getthreadidentity() or "?", "players", #Players:GetPlayers())
 
 -- Thread identity theory (2026-11-30, from the AA hub): requiring/calling game modules can leave the thread below identity 8, after which
 -- Obsidian calls such as Label:SetText fail with "lacking capability Plugin". fixIdentity() restores it; set getgenv().ACXNoIdFix = true to
