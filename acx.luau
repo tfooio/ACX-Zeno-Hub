@@ -1424,11 +1424,16 @@ end)
 -- ChallengeBoss:InvokeServer(worldId) is refused from far away (returned false at 7900 studs) and works within ~12 studs of the gate (Workspace.Maps.*.BossGate,
 -- attribute WorldId); Overworld_Travel:InvokeServer(worldId) moves us to a world. After a fight MatchResults_OutcomeBanner fires ("victory"/"defeat") and the
 -- results vote is MatchResults_SetVote("lobby", ticket 1). A boss results screen only offers Return and Next World (no retry, owner 2026-11-30), so every fight
--- goes back to the overworld. The chest must be claimed before leaving. ClientHubWarpService.Warp("WorldBoss") moves us next to the gate (Gilbert: 217 -> 66 studs).
+-- goes back to the overworld (a retry vote was tried and refused: "retry did not start a new fight"). The chest must be claimed before leaving. ClientHubWarpService.Warp("WorldBoss") moves us next to the gate (Gilbert: 217 -> 66 studs).
 local bs = Tabs.Farm:AddLeftGroupbox("Auto Boss Farm", "skull")
 bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false, Tooltip = "Fights the chosen boss again and again for its gold and fruit. The boss must be cleared once already. Turns Auto Raid off." })
 bs:AddDropdown("BossWorld", { Text = "Boss", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
-Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end end)
+local bossHold = false -- true while Auto Boss owns the character in the overworld: the farm must not pull us off the gate between steps (it did after every Return)
+Toggles.AutoBoss:OnChanged(function()
+	if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+	bossHold = Toggles.AutoBoss.Value and game.PlaceId == OVERWORLD_PLACE
+	raidBusy = bossHold
+end)
 Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end end)
 
 local bossOutcome -- { kind, at } of the newest MatchResults_OutcomeBanner
@@ -1516,11 +1521,12 @@ local function bossStep()
 				if flatDist(pos, root.Position) <= 40 then break end
 			end
 		end
-		local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
-		for _ = 1, 60 do
-			if flatDist(pos, root.Position) <= 16 then break end
-			if hum then hum:MoveTo(Vector3.new(pos.X, root.Position.Y, pos.Z + 12)) end
-			task.wait(1)
+		for _ = 1, 14 do -- script teleports over ~50 studs are refused, so close the last distance in hops (no walking)
+			root = hrp() or root
+			local d = Vector3.new(pos.X - root.Position.X, 0, pos.Z + 12 - root.Position.Z)
+			if flatDist(pos, root.Position) <= 16 or d.Magnitude < 1 then break end
+			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude))
+			task.wait(0.4)
 		end
 		if flatDist(pos, root.Position) > 25 then log("ERROR boss could not reach the gate, distance", math.floor(flatDist(pos, root.Position))) bossBlockedUntil = os.clock() + 60 return end
 		local ok, res = pcall(g.N.ChallengeBoss.InvokeServer, g.N.ChallengeBoss, world)
@@ -1533,8 +1539,10 @@ task.spawn(function()
 	waitReady()
 	while alive do
 		if Toggles.AutoBoss.Value then
+			bossHold = game.PlaceId == OVERWORLD_PLACE
+			raidBusy = bossHold
 			local ok, err = xpcall(bossStep, debug.traceback)
-			raidBusy = false
+			raidBusy = bossHold and Toggles.AutoBoss.Value
 			if not ok then log("ERROR boss", err) task.wait(3) end
 		end
 		task.wait(3)
