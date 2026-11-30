@@ -32,6 +32,23 @@ if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old co
 local REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/67c9cde7647456d60eec215257e938fbbe8688be/"
 local ROOT = "AnimeChampionsX"
 local CACHE = ROOT .. "/Cache"
+-- Read the saved config's raw JSON now, before any feature below builds its dropdowns, and fill pendingRestore from it. Doing this later (found 2026-11-30: it sat in
+-- the Settings section, near the end of the file) was too late for RaidTier: that dropdown's one-time setup runs earlier in the script and had already finished its
+-- only check of pendingRestore.RaidTier (which was still empty) by the time this ran, so the saved tier was never applied and the 2-minute autosave fallback had to
+-- catch it every single reload.
+do
+	local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/autosave.json"
+	if isfile(autoPath) then
+		local okj, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(autoPath)) end)
+		if okj and type(data) == "table" then
+			for _, o in data.objects or {} do
+				if (o.idx == "RaidTier" or o.idx == "FeedUnits" or o.idx == "FeedFruit") and o.value ~= nil then
+					if type(o.value) ~= "table" or next(o.value) ~= nil then pendingRestore[o.idx] = o.value end
+				end
+			end
+		end
+	end
+end
 if not isfolder(ROOT) then makefolder(ROOT) end
 if not isfolder(CACHE) then makefolder(CACHE) end
 
@@ -1129,7 +1146,9 @@ task.spawn(function()
 				log("INFO raid tiers open", opened)
 			end
 		end
-		task.wait(10)
+		-- right after a reload this must run fast: until it does, pendingRestore.RaidTier stays set and autosave holds off saving anything (seen 2026-11-30: bind()
+		-- was not ready for a few seconds, which held up every setting's save, not just the tier, until the 2-minute fallback caught it)
+		task.wait(pendingRestore.RaidTier and 1 or 10)
 	end
 end)
 
@@ -2289,23 +2308,17 @@ local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json"
 if isfile(autoPath) then
 	local ok, err = SaveManager:Load(AUTO)
 	if not ok then log("ERROR autosave load", err) end
-	-- remember the saved value of the drop-downs that are filled in later (see pendingRestore at the top)
+	-- diagnostic: what the file held versus what the hub shows a few seconds after the (deferred) load. pendingRestore itself is filled near the top of the file,
+	-- before RaidTier/FeedUnits/FeedFruit's dropdowns are built; see the comment there.
 	local okj, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(autoPath)) end)
 	local fileRaid, fileTier
 	if okj and type(data) == "table" then for _, o in data.objects or {} do if o.idx == "AutoRaid" then fileRaid = o.value elseif o.idx == "RaidTier" then fileTier = o.value end end end
-	task.delay(3, function() -- diagnostic: what the file held versus what the hub shows after the (deferred) load
+	task.delay(3, function()
 		log("INFO autosave: file AutoRaid", tostring(fileRaid), "RaidTier", tostring(fileTier), "| live AutoRaid", tostring(Toggles.AutoRaid.Value), "RaidTier", tostring(Options.RaidTier.Value))
 	end)
-	if okj and type(data) == "table" then
-		for _, o in data.objects or {} do
-			if (o.idx == "RaidTier" or o.idx == "FeedUnits" or o.idx == "FeedFruit") and o.value ~= nil then
-				if type(o.value) ~= "table" or next(o.value) ~= nil then pendingRestore[o.idx] = o.value end
-			end
-		end
-	end
 end
 local function mayAutosave() -- never write the defaults over a saved value that has not been restored yet (gives up after 2 minutes), nor a half torn-down config
-	if not (Options.AutoRaid and Toggles.AutoRaid and Options.RaidTier) then return false end
+	if not (Toggles.AutoRaid and Toggles.AutoFarm and Options.RaidTier and Options.Priority) then return false end -- AutoRaid/AutoFarm are toggles, the others options
 	return next(pendingRestore) == nil or os.clock() - startedAt > 120
 end
 task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine for a handful of settings
@@ -2314,6 +2327,10 @@ task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine
 		if mayAutosave() then
 			local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
 			if not ok then log("ERROR autosave", err) end
+		else
+			local waiting = {}
+			for k in pendingRestore do waiting[#waiting + 1] = k end
+			log("INFO autosave skipped: waiting for", table.concat(waiting, ","), "complete", tostring(Toggles.AutoRaid ~= nil and Options.RaidTier ~= nil and Options.Priority ~= nil)) -- deduplicated by the log
 		end
 	end
 end)
