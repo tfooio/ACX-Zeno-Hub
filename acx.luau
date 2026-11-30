@@ -287,6 +287,15 @@ local function bind()
 	need("Orders", function() return require(RS.Client.services.ClientUnitOrderService) end)
 	need("Data", function() return require(RS.Client.services.ClientDataService).GetStore() end)
 	need("MAX", function() return require(RS.Config.CombatConfig).ATTACK_ORDER.MAX_DISTANCE end)
+	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
+	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
+	need("openedTier", function()
+		local CDS, Fusion = require(RS.Client.services.ClientDataService), require(RS.Packages.Fusion)
+		return function()
+			local v = Fusion.peek(CDS.Fusion.HighestRaidTier)
+			return type(v) == "number" and v == v and v < 2147483648 and math.max(math.floor(v), 1) or 1
+		end
+	end)
 	if not G.logged then
 		G.logged = true
 		log("INFO bind identity before", before, "after require", getthreadidentity and getthreadidentity() or "?", "noIdFix", tostring(env.ACXNoIdFix))
@@ -588,7 +597,38 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 end
 ab:AddDropdown("RaidChoice", { Text = "Raid", Values = RAID_NAMES, Default = 1 })
 ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
-ab:AddDropdown("RaidTier", { Text = "Tier (0 = Intro)", Values = { "0", "1", "2", "3", "4", "5" }, Default = 2, Tooltip = "Higher tiers open as you clear lower ones." })
+-- Tiers 1-10 are listed, locked ones marked. The game has no top tier (enemy level +5 per tier), but rewards stop growing at tier 5 and the full chest
+-- starts at tier 7 (RaidRun.lastGrowthTier / FULL_CHEST_TIER), so 10 is plenty. A locked pick plays the highest open tier. "Highest" = newest open tier.
+ab:AddDropdown("RaidTier", { Text = "Tier", Values = { "Highest", "1 (open)", "2 (locked)", "3 (locked)", "4 (locked)", "5 (locked)", "6 (locked)", "7 (locked)", "8 (locked)", "9 (locked)", "10 (locked)" }, Default = 2,
+	Tooltip = "Clearing a tier opens the next one. Locked tiers cannot be started; the highest open tier is played instead. Highest = the newest open tier." })
+local function raidTierNumber(opened)
+	local v = Options.RaidTier.Value
+	local n = tonumber(v:match("^%d+"))
+	if v == "Highest" or not n then return opened end
+	if n > opened then log("INFO raid tier locked, playing", opened, "picked", n) return opened end
+	return n
+end
+task.spawn(function()
+	local listed = 0
+	while alive do
+		local g = bind()
+		if g.openedTier then
+			local opened = g.openedTier()
+			if opened ~= listed then
+				listed = opened
+				local values, keep = { "Highest" }, Options.RaidTier.Value
+				for t = 1, math.max(10, opened + 1) do
+					values[#values + 1] = t <= opened and (t .. " (open)") or (t .. " (locked)")
+					if keep ~= "Highest" and tonumber(keep:match("^%d+")) == t then keep = values[#values] end -- the label changes when the tier opens
+				end
+				Options.RaidTier:SetValues(values)
+				Options.RaidTier:SetValue(keep)
+				log("INFO raid tiers open", opened)
+			end
+		end
+		task.wait(10)
+	end
+end)
 
 -- Equipped team display (display only): the game has ONE equipped team of up to 5 units, no saved team presets. Each tile is a live 3D
 -- portrait of the champion in that slot (a ViewportFrame of the game's own character model) with its level, refreshed every few seconds.
@@ -758,7 +798,7 @@ task.spawn(function()
 						root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 4))
 						task.wait(0.4)
 					end
-					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", tonumber(Options.RaidTier.Value))
+					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", raidTierNumber(g.openedTier and g.openedTier() or 1))
 					task.wait(1.5)
 					Lobby.SetReady(true, 1) -- the second argument is the teleport-transition ticket (the recorded call sends 1)
 					task.wait(20)
@@ -768,6 +808,54 @@ task.spawn(function()
 			if not ok then log("ERROR raid", err) task.wait(3) end
 		end
 		task.wait(5)
+	end
+end)
+
+-- ===== POPUPS (always on, built in) =====
+-- Closes "Click to continue" / "Tap to continue" screens (rewards, unlock and evolve reveals, dialogue). The game closes them on the Activated event of a
+-- button, so the same event is fired. Found in the dump 2026-11-30 (ContinuePrompt is only the label; ResourcesGet/UnlockReveal/EvolveReveal own the button).
+local function isShown(o)
+	while o and o ~= LP.PlayerGui do
+		if o:IsA("GuiObject") and not o.Visible then return false end
+		if o:IsA("ScreenGui") and not o.Enabled then return false end
+		o = o.Parent
+	end
+	return o == LP.PlayerGui
+end
+local function pressButton(b)
+	for _, sig in { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up" } do
+		local ok, err = pcall(firesignal, b[sig])
+		if not ok then log("ERROR popup firesignal", sig, err) end
+	end
+end
+local function dismissPopups()
+	local view = workspace.CurrentCamera.ViewportSize
+	for _, l in LP.PlayerGui:GetDescendants() do
+		if l:IsA("TextLabel") and l.TextTransparency < 0.5 and (l.Text:find("^Click to continue") or l.Text:find("^Tap to continue")) and isShown(l) then
+			local b = l
+			while b and b ~= LP.PlayerGui and not b:IsA("GuiButton") do b = b.Parent end
+			if b == LP.PlayerGui then -- the label is not inside a button: use the screen-sized button of the same window
+				local sg = l:FindFirstAncestorWhichIsA("ScreenGui")
+				b = nil
+				for _, c in sg and sg:GetDescendants() or {} do
+					if c:IsA("GuiButton") and c.Visible and c.AbsoluteSize.X * c.AbsoluteSize.Y > view.X * view.Y * 0.5 then b = c break end
+				end
+			end
+			if b then
+				log("INFO popup dismissed", b:GetFullName():sub(-70))
+				pressButton(b)
+				task.wait(0.5)
+			else
+				log("INFO popup has no button", l:GetFullName():sub(-70))
+			end
+		end
+	end
+end
+task.spawn(function()
+	while alive do
+		local ok, err = xpcall(dismissPopups, debug.traceback)
+		if not ok then log("ERROR popups", err) task.wait(3) end
+		task.wait(1)
 	end
 end)
 
