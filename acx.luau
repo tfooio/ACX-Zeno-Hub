@@ -268,7 +268,6 @@ main:AddToggle("AutoFarm", {
 main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1 })
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
-main:AddToggle("AutoCollect", { Text = "Auto Collect", Tooltip = "Picks up dropped coins and items from where you stand, no walking. Drops vanish after 60 s, so this keeps them.", Default = false })
 
 local OVERWORLD_PLACE = 78266264678775 -- hub + Blue Planet; boss and stage fights run in other place instances
 local G = {} -- the game's own modules, each bound on its own (a wrong path logs once and only disables what needs it)
@@ -511,7 +510,7 @@ task.spawn(function()
 	end
 end)
 
--- ===== AUTO COLLECT =====
+-- ===== AUTO COLLECT (always on, no toggle: owner, 2026-11-30) =====
 -- The client collects a drop within 15-20 studs, or from anywhere once the stage has no enemies left; a drop expires 60 s after it spawns (DropPhysics, 2026-11-30).
 -- It then fires Network.ClaimDrop:FireServer(dropId). VERIFIED live 2026-11-30: firing it for a drop 97 studs away paid +546 gold (farm paused, idle delta 0),
 -- the same id a second time paid 0 (the server counts each id once; all pieces of a burst share one id). So no walking is needed.
@@ -519,21 +518,19 @@ local claimedDrops = {} -- dropId -> os.clock() it was sent
 task.spawn(function()
 	task.wait(10)
 	while alive do
-		if Toggles.AutoCollect.Value then
-			local ok, err = xpcall(function()
-				local g = bind()
-				if not (g.world and g.C and g.C.Drop and g.C.DropInfo and g.N and g.N.ClaimDrop) then return end
-				local now = os.clock()
-				for _, info in g.world:query(g.C.DropInfo):with(g.C.Drop) do
-					if info.id and not claimedDrops[info.id] and now >= info.pickupAt and info.state ~= "collected" then
-						claimedDrops[info.id] = now
-						g.N.ClaimDrop:FireServer(info.id)
-					end
+		local ok, err = xpcall(function()
+			local g = bind()
+			if not (g.world and g.C and g.C.Drop and g.C.DropInfo and g.N and g.N.ClaimDrop) then return end
+			local now = os.clock()
+			for _, info in g.world:query(g.C.DropInfo):with(g.C.Drop) do
+				if info.id and not claimedDrops[info.id] and now >= info.pickupAt and info.state ~= "collected" then
+					claimedDrops[info.id] = now
+					g.N.ClaimDrop:FireServer(info.id)
 				end
-				for id, t in claimedDrops do if now - t > 90 then claimedDrops[id] = nil end end
-			end, debug.traceback)
-			if not ok then log("ERROR collect", err) task.wait(3) end
-		end
+			end
+			for id, t in claimedDrops do if now - t > 90 then claimedDrops[id] = nil end end
+		end, debug.traceback)
+		if not ok then log("ERROR collect", err) task.wait(3) end
 		task.wait(0.5)
 	end
 end)
@@ -1371,6 +1368,7 @@ local function blockify(model)
 	blocked[model] = true
 	local ok, err = pcall(function()
 		local cf, size = model:GetBoundingBox()
+		if size.X > 30 or size.Y > 30 or size.Z > 30 then return end -- a rig is never this big; a giant block would hide the map (WindShakeGroup foliage did)
 		local primary = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
 		if not primary then return end
 		local hue = 0
@@ -1392,9 +1390,32 @@ local function blockify(model)
 	end)
 	if not ok then perfStats.errors += 1 log("ERROR perf blockify", err) end
 end
+local function isBuilding(d) -- numbered decoration houses/towers in a map's Geometry folder, with nothing the game reacts to inside
+	if not (d:IsA("Model") and d.Name:match("^%d+_") and d.Parent and d.Parent.Name == "Geometry") or isCharacterModel(d) then return false end
+	if next(d:GetAttributes()) ~= nil or #d:GetTags() > 0 then return false end
+	for _, p in d:GetDescendants() do -- WindShake (sway) and WinId (window id) are the only marks seen on building parts, 2026-11-30; anything else is kept
+		if p:IsA("ProximityPrompt") or p:IsA("ClickDetector") then return false end
+		if p:IsA("BasePart") then
+			for _, t in p:GetTags() do if t ~= "WindShake" then return false end end
+			for k in p:GetAttributes() do if k ~= "WinId" then return false end end
+			if inBehaviour(p) then return false end
+		end
+	end
+	return true
+end
 local function perfInstance(d)
 	if underMine(d) or d:IsA("Terrain") then return end
 	local cls = d.ClassName
+	if d.Parent and d.Parent.Name == "WindShakeGroups" then -- swaying foliage
+		d:Destroy()
+		perfStats.removed += 1
+		return
+	end
+	if isBuilding(d) then
+		d:Destroy()
+		perfStats.removed += 1
+		return
+	end
 	if DROP[cls] then
 		d:Destroy()
 		perfStats.removed += 1
@@ -1403,6 +1424,7 @@ local function perfInstance(d)
 	elseif d:IsA("BasePart") then
 		perfStats.parts += 1
 		if d:IsA("MeshPart") then d.TextureID = "" d.RenderFidelity = Enum.RenderFidelity.Performance end
+		if d.MaterialVariant ~= "" then d.MaterialVariant = "" end
 		d.Material, d.Reflectance, d.CastShadow = Enum.Material.SmoothPlastic, 0, false
 		if not d.CanCollide and d.Transparency < 1 and not keepPart(d) and not inCharacter(d) then
 			d:Destroy()
@@ -1425,6 +1447,16 @@ local function perfOn()
 		end
 	end
 	pcall(function() if sethiddenproperty then sethiddenproperty(workspace.Terrain, "Decoration", false) end end)
+	-- floor textures: terrain and parts take their look from the PBR MaterialVariants; detach them (kept in a list, put back when Performance Mode is turned off)
+	pcall(function()
+		local MS = game:GetService("MaterialService")
+		perfSaved.use2022 = MS.Use2022Materials
+		perfSaved.variants = perfSaved.variants or {}
+		for _, v in MS:GetDescendants() do
+			if v:IsA("MaterialVariant") then perfSaved.variants[#perfSaved.variants + 1] = { v, v.Parent } v.Parent = nil end
+		end
+		MS.Use2022Materials = false
+	end)
 	pcall(function() workspace.Terrain.WaterWaveSize, workspace.Terrain.WaterReflectance = 0, 0 end)
 	perfConn = workspace.DescendantAdded:Connect(function(d) perfInstance(d) end)
 	task.spawn(function() -- sweep what is already there, in slices so the game does not freeze
@@ -1444,6 +1476,12 @@ local function perfOff()
 	if perfSaved then
 		pcall(function() settings().Rendering.QualityLevel = perfSaved.quality end)
 		pcall(function() Lighting.GlobalShadows = perfSaved.shadows end)
+		pcall(function()
+			local MS = game:GetService("MaterialService")
+			for _, pair in perfSaved.variants or {} do pair[1].Parent = pair[2] end
+			perfSaved.variants = {}
+			if perfSaved.use2022 ~= nil then MS.Use2022Materials = perfSaved.use2022 end
+		end)
 	end
 end
 Toggles.PerfMode:OnChanged(function()
