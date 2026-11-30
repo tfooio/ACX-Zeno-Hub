@@ -1275,6 +1275,7 @@ local function bossGate(world)
 end
 
 local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
+local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fallback: two losses in a row stop its boss attempts for 10 min while it levels up
 local function bossStep()
 	local g = bind()
 	if not (g.N and g.world and g.C and g.TU) then return end
@@ -1284,8 +1285,8 @@ local function bossStep()
 		if not bossOutcome then return end
 		local o = bossOutcome
 		bossOutcome = nil
-		if o.kind == "victory" then bossWins += 1 end
-		log("INFO boss result", o.kind, "wins", bossWins)
+		if o.kind == "victory" then bossWins += 1 bossLosses = 0 else bossLosses += 1 end
+		log("INFO boss result", o.kind, "wins", bossWins, "losses in a row", bossLosses)
 		setBit("raid", ("Boss: %d wins"):format(bossWins))
 		-- the chest spawns some seconds after the result and must be claimed BEFORE leaving (owner, 2026-11-30)
 		local chestDeadline, handled = os.clock() + 30, 0
@@ -1296,6 +1297,11 @@ local function bossStep()
 		if handled == 0 then log("ERROR boss no chest appeared within 30 s") end
 		task.wait(3) -- rewards settle
 		reportRun("Boss", world:sub(1, 1):upper() .. world:sub(2) .. " boss", "Boss", o.kind == "victory")
+		if questStartedBoss and bossLosses >= 2 then -- Auto Quest cannot beat this boss yet: stop here, farm and level up, try again later
+			Toggles.AutoBoss:SetValue(false)
+			bossRetryAt, bossLosses = os.clock() + 600, 0
+			log("INFO quest: lost the boss twice, leveling up for 10 min before the next try")
+		end
 		g.N.MatchResults_SetVote:FireServer("lobby", 1) -- Return
 	elseif game.PlaceId == OVERWORLD_PLACE then
 		if os.clock() < bossBlockedUntil then return end
@@ -1366,7 +1372,6 @@ end)
 Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end end)
 local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
-local questStartedBoss = false
 local SUPPORTED_KILL = { kill = true, event = true }
 -- Accept was refused (res false) from another world on 2026-11-30 (pirate_captain / ninja_exile while standing in a different world) but worked from inside the giver's world,
 -- so go to the giver's world first. Overworld_Travel is the same call the boss farm uses.
@@ -1472,10 +1477,22 @@ local function questStep()
 	if frontier then -- no quest left that can run: the frontier world's boss opens the next world
 		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
 		-- RepairRules.isRepaired(data.Repaired, id), Network.RepairObject:InvokeServer(id)). That spends gold, so it only happens when "Pay for boss portals" is on.
+		if bossRetryAt > now then -- lost the boss twice: farm (kills give xp and gold) until the retry time; Auto Feed levels the units picked on the Units tab
+			if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+			questGoWorld(g, frontier)
+			setBit("raid", ("Quest: leveling up, %s boss retry in %d min"):format(frontier, math.ceil((bossRetryAt - now) / 60)))
+			return
+		end
 		local Repairs = require(RS.Config.Repairs)
 		local def = Repairs.forBossGate(frontier)
 		if def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id) then
 			local gold = (g.Data:get("Items") or {}).gold or 0
+			if Toggles.QuestPayPortals.Value and gold < def.price then -- fallback: farm until the portal is affordable (Auto Collect keeps the gold drops)
+				if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+				questGoWorld(g, frontier)
+				setBit("raid", ("Quest: farming gold for the %s portal (%s / %s)"):format(frontier, commas(gold), commas(def.price)))
+				return
+			end
 			if Toggles.QuestPayPortals.Value and gold >= def.price and (questSkip[def.id] or 0) < now then
 				questGoWorld(g, def.place and def.place.worldId or frontier)
 				local ok, res = pcall(g.N.RepairObject.InvokeServer, g.N.RepairObject, def.id)
