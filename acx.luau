@@ -785,13 +785,21 @@ task.spawn(function()
 					if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return end -- already in a room
 					raidBusy = true
 					setBit("raid", "Raid: starting")
-					local trig = workspace.Maps.champion_city.Behaviour.RaidTrigger
+					-- Champion City streams out when we are in another world (found 2026-11-30: RaidTrigger missing in Land of Ninjas), so warp first, then wait for it
+					local city = workspace.Maps:FindFirstChild("champion_city")
+					local behaviour = city and city:FindFirstChild("Behaviour")
+					local trig = behaviour and behaviour:FindFirstChild("RaidTrigger")
 					local root = hrp()
-					if root and (trig.Position - root.Position).Magnitude > 80 then
-						pcall(require(RS.Client.services.ClientHubWarpService).Warp, "Raids", function() end)
+					if not trig or (root and (trig.Position - root.Position).Magnitude > 80) then
+						local wok, werr = xpcall(require(RS.Client.services.ClientHubWarpService).Warp, debug.traceback, "Raids", function() end)
+						if not wok then log("ERROR raid warp", werr) end
 						task.wait(8)
+						city = workspace.Maps:WaitForChild("champion_city", 15)
+						behaviour = city and city:WaitForChild("Behaviour", 15)
+						trig = behaviour and behaviour:WaitForChild("RaidTrigger", 15)
 						root = hrp()
 					end
+					if not trig or not root then log("ERROR raid pad not found after the warp") task.wait(10) return end
 					for _ = 1, 8 do -- script teleports over ~50 studs are refused, so finish the walk in hops
 						local d = trig.Position - root.Position
 						if d.Magnitude <= 6 then break end
