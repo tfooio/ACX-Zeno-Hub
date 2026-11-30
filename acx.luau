@@ -6,9 +6,14 @@ local LP = Players.LocalPlayer
 local env = getgenv()
 -- Speed rule (owner, 2026-11-30): no waits unless something needs one. Loops that used to sleep a fixed 5-25 s at start now wait for the game's own loading screen
 -- (JoinLoadingScreen) to be gone instead. Do not touch the world before that: it stuck the game at 32% "Syncing the world".
+-- The whole hub waits for it (see below): on 2026-11-30 the game hung at 32% with "Replecs_RequestFull ... buffer expected, got Instance" in the game's own boot
+-- when the hub started while the loading screen was still up and required the game's client modules before the game did.
+local startedAt, sawLoading = os.clock(), false
 local function gameReady()
 	local pg = LP:FindFirstChild("PlayerGui")
-	return game:IsLoaded() and LP.Character ~= nil and pg ~= nil and pg:FindFirstChild("JoinLoadingScreen") == nil
+	if not (game:IsLoaded() and LP.Character ~= nil and pg ~= nil) then return false end
+	if pg:FindFirstChild("JoinLoadingScreen") then sawLoading = true return false end
+	return sawLoading or os.clock() - startedAt > 3 -- places entered by a teleport show no loading screen; on a fresh join it already exists when this runs
 end
 local function waitReady() while not gameReady() do task.wait(0.25) end end
 
@@ -16,6 +21,7 @@ if game.GameId ~= 10778033190 then -- Anime Champions X only (the lobby, hub and
 	warn("[Zeno Hub] This script only runs in Anime Champions X.")
 	return
 end
+waitReady() -- before anything below touches the game (UI build, config modules, bind())
 
 if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old copy
 
@@ -484,6 +490,7 @@ task.spawn(function()
 					pullsSinceSave += 1
 					if pullsSinceSave >= 10 then pullsSinceSave = 0 pcall(writefile, spentFile, tostring(spent)) end
 					setBit("summon", ("Summon: spent %d gems"):format(spent))
+					env.ACXLastPull = res -- handle for checking the real answer from the executor
 					if reportSummon then task.spawn(reportSummon, banner, res) end
 				else
 					setBit("summon", "Summon: pull refused")
@@ -843,9 +850,8 @@ end)
 -- (ClientBannerService.order_reveal_results); rarity, class and element come from CharacterDefs, the display name of a rarity from RarityConfig ("Secret" shows as "Cosmic").
 -- UNVERIFIED live: the extra fields of championData (stat_rolls, traits); they are shown only when present. Embeds are batched (10 per message, 1.2 s apart) so a fast Auto Summon cannot trip Discord's rate limit.
 local sw = Tabs.Discord:AddRightGroupbox("Summon alerts", "sparkles")
-sw:AddToggle("SummonWebhook", { Text = "Send summons to Discord", Default = false, Tooltip = "Posts each champion you summon in the rarities below, with its details." })
+sw:AddToggle("SummonWebhook", { Text = "Send summons to Discord", Default = false, Tooltip = "Posts each champion you summon in the rarities below, with its details. Shinies of those rarities are marked with a star." })
 sw:AddDropdown("SummonWebhookRarities", { Text = "Rarities", Values = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Cosmic" }, Multi = true, Default = {}, Tooltip = "Cosmic is the game's Secret rarity." })
-sw:AddToggle("SummonWebhookShiny", { Text = "Always send shinies", Default = true, Tooltip = "Sends every shiny, whatever its rarity." })
 Options.SummonWebhookRarities:SetValue({ Legendary = true, Mythic = true, Cosmic = true })
 local RARITY_COLOR = { Common = 0x95A5A6, Rare = 0x3498DB, Epic = 0x9B59B6, Legendary = 0xF1C40F, Mythic = 0xE74C3C, Cosmic = 0x00E5FF }
 local summonQueue = {}
@@ -883,7 +889,7 @@ reportSummon = function(banner, res)
 			if def then
 				local rarity = RC.getDisplayName(def.rarity)
 				local shiny = cd.shiny == true
-				if chosen[rarity] or (shiny and Toggles.SummonWebhookShiny.Value) then summonQueue[#summonQueue + 1] = summonEmbed(banner, cd, def, rarity, shiny) end
+				if chosen[rarity] then summonQueue[#summonQueue + 1] = summonEmbed(banner, cd, def, rarity, shiny) end -- a shiny is marked with a star, and only sent when its rarity is chosen (owner)
 			end
 		end
 	end, debug.traceback)
@@ -1361,6 +1367,20 @@ local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
 local questStartedBoss = false
 local SUPPORTED_KILL = { kill = true, event = true }
+-- Accept was refused (res false) from another world on 2026-11-30 (pirate_captain / ninja_exile while standing in a different world) but worked from inside the giver's world,
+-- so go to the giver's world first. Overworld_Travel is the same call the boss farm uses.
+local function questGoWorld(g, world)
+	if not world then return end
+	local attr = require(game:GetService("ReplicatedStorage").Config.OverworldMode).CurrentWorldAttribute
+	if LP:GetAttribute(attr) == world then return end
+	local ok, err = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, world)
+	if not ok then log("ERROR quest travel", world, err) return end
+	for _ = 1, 40 do
+		task.wait(0.25)
+		if LP:GetAttribute(attr) == world then break end
+	end
+	task.wait(1) -- the world's NPCs stream in
+end
 local function questStep()
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
 	local g = bind()
@@ -1387,6 +1407,11 @@ local function questStep()
 					local state = QL.getQuestState(qid, ctx)
 					if state == "claimable" then
 						local ok, res = pcall(g.N.ClaimQuest.InvokeServer, g.N.ClaimQuest, qid)
+						if not (ok and res) then -- maybe the hand-in needs the giver's world: go there and try once more
+							local NP = require(RS.Shared.NpcPhase)
+							questGoWorld(g, NP.worldOf(QL.handInNpc(qid, ctx) or Q.giverOf(qid), ctx) or Q.worldOf(qid))
+							ok, res = pcall(g.N.ClaimQuest.InvokeServer, g.N.ClaimQuest, qid)
+						end
 						log("INFO quest claim", qid, tostring(ok), tostring(res))
 						if not (ok and res) then questSkip[qid] = now + 120 end
 						setBit("raid", "Quest: claimed " .. qid)
@@ -1394,6 +1419,7 @@ local function questStep()
 					elseif state == "locked" then
 						local offer = QL.getOffer(qid, ctx)
 						if offer and offer.available then
+							questGoWorld(g, require(RS.Shared.NpcPhase).worldOf(offer.npcId, ctx) or Q.worldOf(qid))
 							local ok, res = pcall(g.N.AcceptNpcQuest.InvokeServer, g.N.AcceptNpcQuest, offer.npcId, qid)
 							log("INFO quest accept", qid, offer.npcId, tostring(ok), tostring(res))
 							if not (ok and res) then questSkip[qid] = now + 120 end
