@@ -232,6 +232,7 @@ local Tabs = {
 	Raid = Window:AddTab("Raid", "castle"),
 	Summon = Window:AddTab("Summon", "sparkles"),
 	Quests = Window:AddTab("Quests", "scroll"),
+	Units = Window:AddTab("Units", "users"),
 	Misc = Window:AddTab("Misc", "ellipsis"),
 	Settings = Window:AddTab("Settings", "settings"),
 }
@@ -287,6 +288,10 @@ local function bind()
 	need("Orders", function() return require(RS.Client.services.ClientUnitOrderService) end)
 	need("Data", function() return require(RS.Client.services.ClientDataService).GetStore() end)
 	need("MAX", function() return require(RS.Config.CombatConfig).ATTACK_ORDER.MAX_DISTANCE end)
+	need("CFC", function() return require(RS.Config.ChampionFeedConfig) end)
+	need("CLC", function() return require(RS.Shared.ChampionLevelCap) end)
+	need("LC", function() return require(RS.Config.LevelConfig) end)
+	need("ID", function() return require(RS.Shared.ItemDefs) end)
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -509,6 +514,102 @@ task.spawn(function()
 	end
 end)
 
+-- ===== AUTO FEED FRUIT =====
+-- Feeds fruit to the chosen champions until they reach the level cap, never more than the game says is needed (ChampionFeedConfig.getFoodCountToCap),
+-- cheapest fruit first (lowest max level, as the game sorts them). Call: Network.FeedChampion:InvokeServer(championUid, { [fruitId] = count })
+-- (ClientInventoryService, 2026-11-30). Inventory changes are refused inside raids/stages, so it only runs in the overworld.
+-- Secret fruit is never used (it is not a world fruit: ItemDefs.getLevelUp ~= nil). UNVERIFIED live: no world fruit was owned when this was written.
+local fd = Tabs.Units:AddLeftGroupbox("Auto Feed Fruit", "apple")
+fd:AddToggle("AutoFeed", { Text = "Auto Feed Fruit", Default = false, Tooltip = "Feeds fruit to the champions below until they reach the level cap. Uses only as many fruit as it takes; secret fruit is never used." })
+fd:AddDropdown("FeedCap", { Text = "Feed up to", Values = { "Soft cap", "Hard cap" }, Default = 1, Tooltip = "Soft cap: 10 levels per world you have reached. Hard cap: 10 more. Kills past the soft cap give less XP, fruit does not." })
+fd:AddDropdown("FeedUnits", { Text = "Champions", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Pick the champions to level. Nothing is fed until you pick at least one." })
+fd:AddDropdown("FeedFruit", { Text = "Fruit to use", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Leave empty to use every world fruit you own." })
+local feedUid = {} -- dropdown label -> champion uid
+local function refreshFeedLists()
+	local g = bind()
+	if not (g.Data and g.ID) then return end
+	local labels, seen = {}, {}
+	for uid, c in g.Data:get("Champions") or {} do
+		local label = ("%s #%s"):format(c.id, uid:sub(-4))
+		if seen[label] then label ..= "-" .. #labels end
+		seen[label] = true
+		feedUid[label] = uid
+		labels[#labels + 1] = label
+	end
+	table.sort(labels)
+	local fruit = {}
+	for id, n in g.Data:get("Items") or {} do
+		if n > 0 and g.ID.getFood(id) and not g.ID.getLevelUp(id) then fruit[#fruit + 1] = id end
+	end
+	table.sort(fruit)
+	for opt, values in { FeedUnits = labels, FeedFruit = fruit } do
+		local keep = {}
+		for k in Options[opt].Value do if table.find(values, k) then keep[k] = true end end
+		Options[opt]:SetValues(values)
+		Options[opt]:SetValue(keep)
+	end
+end
+fd:AddButton("Refresh lists", function()
+	local ok, err = xpcall(refreshFeedLists, debug.traceback)
+	if not ok then log("ERROR feed lists", err) end
+end)
+local feedBlockedUntil = {} -- [uid .. fruit] = os.clock(); a refusal is logged once and that pair is left alone for 5 minutes
+local function feedStep()
+	if game.PlaceId ~= OVERWORLD_PLACE then return end
+	local g = bind()
+	if not (g.N and g.Data and g.CFC and g.CLC and g.LC and g.ID) then return end
+	local champs, items = g.Data:get("Champions") or {}, g.Data:get("Items") or {}
+	local cleared = g.Data:get("ClearedBosses")
+	local cap = Options.FeedCap.Value == "Hard cap" and g.CLC.hardForCleared(cleared) or g.CLC.forCleared(cleared)
+	local wanted = {}
+	for id in Options.FeedFruit.Value do wanted[id] = true end
+	local anyWanted = next(wanted) ~= nil
+	for label in Options.FeedUnits.Value do
+		local uid = feedUid[label]
+		local c = uid and champs[uid]
+		if c and g.LC.resolve(c).level < cap then
+			local fruit = {}
+			for id, n in items do
+				if n > 0 and g.ID.getFood(id) and not g.ID.getLevelUp(id) and (not anyWanted or wanted[id]) then fruit[#fruit + 1] = id end
+			end
+			table.sort(fruit, function(a, b) return g.ID.getFood(a).maxLevel < g.ID.getFood(b).maxLevel end)
+			for _, id in fruit do
+				local key = uid .. id
+				if (feedBlockedUntil[key] or 0) < os.clock() and g.CFC.canUseFood(c, id, cap) then
+					local n = math.min(items[id], g.CFC.getFoodCountToCap(c, id, cap))
+					if n >= 1 then
+						local ok, res = pcall(g.N.FeedChampion.InvokeServer, g.N.FeedChampion, uid, { [id] = n })
+						if ok and type(res) == "table" and res.success then
+							log(("INFO fed %s %d x %s (level %d, cap %d)"):format(label, n, id, g.LC.resolve(c).level, cap))
+							setBit("claim", ("Fed %s with %d %s"):format(label, n, id))
+						else
+							feedBlockedUntil[key] = os.clock() + 300
+							log("ERROR feed refused", label, id, n, ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res))
+						end
+						return -- one feed per step, state is re-read next time
+					end
+				end
+			end
+		end
+	end
+end
+task.spawn(function()
+	task.wait(12)
+	local lastList = 0
+	while alive do
+		if os.clock() - lastList > 20 then
+			lastList = os.clock()
+			local ok, err = xpcall(refreshFeedLists, debug.traceback)
+			if not ok then log("ERROR feed lists", err) end
+		end
+		if Toggles.AutoFeed.Value then
+			local ok, err = xpcall(feedStep, debug.traceback)
+			if not ok then log("ERROR feed", err) task.wait(3) end
+		end
+		task.wait(3)
+	end
+end)
+
 -- ===== RAID CARDS =====
 -- Between raid stages the game offers 2-3 boon cards (RaidRun.getBoon). Priority slot 1 is preferred over slot 2, and so on; if none of
 -- the offered cards is on the list the first one is taken. The vote is followed by "ready for the next stage".
@@ -586,6 +687,7 @@ end)
 -- boss the free chest is opened (OpenChest(ChestId)) and "Return" is pressed.
 local RAID_PLACE = 79755351995296
 local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
+ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid. It costs one raid key. Off: only the free chest is opened." })
 ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
 -- every raid the game has (RaidRun.getBaseIds), shown by name; the daily offer decides which of them are open today
 local RAID_NAMES, RAID_ID = {}, {}
@@ -759,9 +861,22 @@ task.spawn(function()
 					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
 					overSeen = true
 					-- the Return button is there: raid over (won or lost) -> chest, count, leave
+					-- Two chests (found in tags/Chest.lua 2026-11-30): the small one has no LockKeyItemId; the big one has it and needs one of that item
+					-- (or the player is on its LockFreeUserIds list). The big chest is only opened when the toggle is on and a key is there.
 					for _, c in game:GetService("CollectionService"):GetTagged("Chest") do
-						local id = c:GetAttribute("ChestId")
-						if id then g.N.OpenChest:FireServer(id) end
+						local id, keyItem = c:GetAttribute("ChestId"), c:GetAttribute("LockKeyItemId")
+						if id and type(keyItem) ~= "string" then
+							log("INFO chest opened (small)", id)
+							g.N.OpenChest:FireServer(id)
+						elseif id then
+							local keys = g.Data and (g.Data:get("Items") or {})[keyItem] or 0
+							if Toggles.OpenBigChest.Value and keys > 0 then
+								log("INFO chest opened (big)", id, keyItem, "keys", keys)
+								g.N.OpenChest:FireServer(id)
+							else
+								log("INFO big chest left closed", "toggle", tostring(Toggles.OpenBigChest.Value), "keys", keys)
+							end
+						end
 					end
 					raidsDone += 1
 					pcall(writefile, raidsFile, tostring(raidsDone))
