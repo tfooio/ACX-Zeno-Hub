@@ -989,6 +989,10 @@ task.spawn(function()
 					for _, d in LP.PlayerGui:GetDescendants() do
 						if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
 					end
+					if not over and lastOutcome then -- the fight is over but the results window did not open by itself (seen 2026-11-30): open it with its Results button
+						pressText("Results")
+						return
+					end
 					if not over then overSeen = false return end
 					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
 					overSeen = true
