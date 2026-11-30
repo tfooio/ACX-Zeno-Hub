@@ -1593,19 +1593,24 @@ local function questFind(g, RS, Q, QL, qid, idx, obj)
 	local pos = target:GetPivot().Position
 	local root = hrp()
 	if not root then return false, "no character" end
-	raidBusy = true -- the farm pulls the character to enemies; keep it still while we stand at the item (the server said "Get closer" when it did)
-	task.delay(8, function() raidBusy = false end) -- safety: never leave the farm paused
-	-- a single script teleport lands far short (78 studs away was measured 2026-11-30; the prompt reaches 8), so move in hops like the raid pad does
-	for _ = 1, 20 do
-		local d = pos - root.Position
-		if d.Magnitude <= 5 then break end
-		root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 3))
-		task.wait(0.4)
-		root = hrp() or root
+	-- the farm pulls the character to enemies, so it is switched off while we stand at the item ("Get closer to pick it up" came back when it was on; with it off
+	-- the pickup worked 2 studs from the item, 2026-11-30). A single script teleport lands far short, so move in hops like the raid pad does.
+	local wasFarm = Toggles.AutoFarm.Value
+	if wasFarm then Toggles.AutoFarm:SetValue(false) end
+	local ok, res, reason
+	for _ = 1, 3 do
+		for _ = 1, 30 do
+			local d = pos - root.Position
+			if d.Magnitude <= 4 then break end
+			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 2))
+			task.wait(0.4)
+			root = hrp() or root
+		end
+		task.wait(0.5) -- the prompt needs a moment to see us
+		ok, res, reason = pcall(g.N.FindQuestItem.InvokeServer, g.N.FindQuestItem, qid)
+		if not (ok and res == false and type(reason) == "table" and tostring(reason.template):find("closer")) then break end
 	end
-	task.wait(0.5) -- the prompt needs a moment to see us
-	local ok, res, reason = pcall(g.N.FindQuestItem.InvokeServer, g.N.FindQuestItem, qid)
-	raidBusy = false
+	if wasFarm then Toggles.AutoFarm:SetValue(true) end
 	task.wait(0.5)
 	local found = ok and res ~= false and res ~= nil
 	-- checked live 2026-11-30: the server answers false + { template = "Clear the {enemies} first" } while the item's guards are alive
@@ -1765,7 +1770,7 @@ local function questStep()
 								return
 							end
 							questGuards[qid] = nil
-							if not ok then questSkip[qid] = now + 300 end
+							if not ok then questSkip[qid] = now + 30 end
 							setBit("raid", "Quest: find step " .. qid)
 							return
 						elseif obj and obj.kind == "equip" then
