@@ -609,18 +609,26 @@ fd:AddButton("Refresh lists", function()
 	if not ok then log("ERROR feed lists", err) end
 end)
 local feedBlockedUntil = {} -- [uid .. fruit] = os.clock(); a refusal is logged once and that pair is left alone for 5 minutes
-local function feedStep()
-	if game.PlaceId ~= OVERWORLD_PLACE then return end
+-- feedStep() feeds the champions picked in the dropdown; feedStep(uids, true) is used by Auto Quest to feed a given list (its team) up to the hard cap.
+-- Returns true when it fed something.
+local function feedStep(autoUnits, hard)
+	if game.PlaceId ~= OVERWORLD_PLACE then return false end
 	local g = bind()
-	if not (g.N and g.Data and g.CFC and g.CLC and g.LC and g.ID) then return end
+	if not (g.N and g.Data and g.CFC and g.CLC and g.LC and g.ID) then return false end
 	local champs, items = g.Data:get("Champions") or {}, g.Data:get("Items") or {}
 	local cleared = g.Data:get("ClearedBosses")
-	local cap = Options.FeedCap.Value == "Hard cap" and g.CLC.hardForCleared(cleared) or g.CLC.forCleared(cleared)
+	local cap = (hard or Options.FeedCap.Value == "Hard cap") and g.CLC.hardForCleared(cleared) or g.CLC.forCleared(cleared)
 	local wanted = {}
 	for label in Options.FeedFruit.Value do wanted[feedFruitId[label] or label] = true end
 	local anyWanted = next(wanted) ~= nil
-	for label in Options.FeedUnits.Value do
-		local uid = feedUid[label]
+	local targets = {}
+	if autoUnits then
+		for _, uid in autoUnits do targets[#targets + 1] = { label = tostring(champs[uid] and champs[uid].id or uid), uid = uid } end
+	else
+		for label in Options.FeedUnits.Value do targets[#targets + 1] = { label = label, uid = feedUid[label] } end
+	end
+	for _, tg in targets do
+		local label, uid = tg.label, tg.uid
 		local c = uid and champs[uid]
 		if c and g.LC.resolve(c).level < cap then
 			local fruit = {}
@@ -641,12 +649,13 @@ local function feedStep()
 							feedBlockedUntil[key] = os.clock() + 300
 							log("ERROR feed refused", label, id, n, ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res))
 						end
-						return -- one feed per step, state is re-read next time
+						return true -- one feed per step, state is re-read next time
 					end
 				end
 			end
 		end
 	end
+	return false
 end
 task.spawn(function()
 	waitReady()
@@ -1480,7 +1489,9 @@ local function questStep()
 		if bossRetryAt > now then -- lost the boss twice: farm (kills give xp and gold) until the retry time; Auto Feed levels the units picked on the Units tab
 			if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
 			questGoWorld(g, frontier)
-			setBit("raid", ("Quest: leveling up, %s boss retry in %d min"):format(frontier, math.ceil((bossRetryAt - now) / 60)))
+			-- fruit to the hard cap on the team (owner's pick, 2026-11-30); one feed per step, cheapest fruit first, never more than the game says is needed
+			local fed = feedStep(g.Data:get("EquippedChampions") or {}, true)
+			setBit("raid", ("Quest: leveling up (%s), %s boss retry in %d min"):format(fed and "feeding fruit" or "farming", frontier, math.ceil((bossRetryAt - now) / 60)))
 			return
 		end
 		local Repairs = require(RS.Config.Repairs)
