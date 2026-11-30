@@ -19,6 +19,7 @@ task.spawn(pcall, function()
 		return false
 	end
 	local written = 0
+	pcall(appendfile, "AnimeChampionsX/events.txt", ("%s | %s | INSTANCE place=%s job=%s players=%d\n"):format(os.date("%H:%M:%S"), who, game.PlaceId, game.JobId, #game:GetService("Players"):GetPlayers()))
 	local function log(...)
 		if written > 500000 then return end -- hard cap per run so the log can never fill the disk
 		local line = ("%s | %s | %s\n"):format(os.date("%H:%M:%S"), who, table.concat({ ... }, " "))
@@ -34,6 +35,19 @@ task.spawn(pcall, function()
 		if r:IsA("RemoteEvent") and wanted(r.Name) then
 			hold(r.OnClientEvent:Connect(function(...) log("remote", r.Name, show(table.pack(...))) end))
 		end
+	end
+	-- outgoing calls the game itself makes for lobbies/raids/results (written to the file, so they survive a teleport)
+	if hookmetamethod and not g.ACXSpyHooked then
+		g.ACXSpyHooked = true
+		local old
+		old = hookmetamethod(game, "__namecall", function(self, ...)
+			local method = getnamecallmethod()
+			if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" and not checkcaller() then
+				local n = self.Name
+				if n:find("^Lobby_") or n:find("^Raid_") or n:find("^MatchResults_") or n == "OpenChest" then log("OUT", n, show(table.pack(...))) end
+			end
+			return old(self, ...)
+		end)
 	end
 	local Network = RS:WaitForChild("Network", 30)
 	for _, r in Network:GetChildren() do hookRemote(r) end
@@ -57,3 +71,11 @@ task.spawn(function()
 		task.wait(5)
 	end
 end)
+-- dev: raid state sampler (tools/raidlog.luau) runs by itself inside raid instances, so it survives the teleports
+if game.PlaceId == 79755351995296 and isfile("AnimeChampionsX/raidlog.luau") then
+	task.spawn(function()
+		task.wait(8)
+		local f = loadstring(readfile("AnimeChampionsX/raidlog.luau"))
+		if f then pcall(f) end
+	end)
+end

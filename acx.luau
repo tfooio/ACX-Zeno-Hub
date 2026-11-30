@@ -196,13 +196,15 @@ local Tabs = {
 local main = Tabs.Farm:AddLeftGroupbox("Farm", "swords")
 local info = Tabs.Farm:AddRightGroupbox("Status", "info")
 local status = info:AddLabel("Auto Farm: off", true)
-local bits = { farm = "Auto Farm: off", summon = "", claim = "" }
+local raidBusy = false -- true while the raid starter is walking to the pad; the farm must not drag the player away meanwhile
+local bits = { farm = "Auto Farm: off", summon = "", claim = "", raid = "" }
 local lastStatus = bits.farm
 local function setBit(key, text) -- one status box for every feature; only touches the label on change, and never lets a label error stop a loop
 	bits[key] = text
 	local out = bits.farm
 	if bits.summon ~= "" then out ..= "\n" .. bits.summon end
 	if bits.claim ~= "" then out ..= "\n" .. bits.claim end
+	if bits.raid ~= "" then out ..= "\n" .. bits.raid end
 	if out ~= lastStatus then
 		lastStatus = out
 		pcall(status.SetText, status, out)
@@ -273,6 +275,7 @@ local function teamState(g, me)
 end
 
 local function farmStep()
+	if raidBusy then return end
 	local g = bind()
 	if not g then setStatus("Auto Farm: no combat in this place") return end
 	local root = hrp()
@@ -505,6 +508,204 @@ task.spawn(function()
 	end
 end)
 
+-- ===== AUTO RAID =====
+-- Start = the same two calls the game's Raids window makes (recorded from a real start): Lobby_SetChosenChallenge(raid, tier) then
+-- Lobby_SetReady(true, teamSlot). The game equips that saved team slot itself. Inside the raid the farm fights and the card list votes; after the
+-- boss the free chest is opened (OpenChest(ChestId)) and "Return" is pressed.
+local RAID_PLACE = 79755351995296
+local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
+ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
+-- every raid the game has (RaidRun.getBaseIds), shown by name; the daily offer decides which of them are open today
+local RAID_NAMES, RAID_ID = {}, {}
+local okRaids, baseIds = pcall(function() return require(game:GetService("ReplicatedStorage").Config.RaidRun).getBaseIds() end)
+for _, id in okRaids and baseIds or { "marines", "curse_city" } do
+	local name = id:gsub("_", " "):gsub("(%a)(%w*)", function(a, b) return a:upper() .. b end)
+	RAID_NAMES[#RAID_NAMES + 1] = name
+	RAID_ID[name] = id
+end
+ab:AddDropdown("RaidChoice", { Text = "Raid", Values = RAID_NAMES, Default = 1 })
+ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
+ab:AddDropdown("RaidTier", { Text = "Tier (0 = Intro)", Values = { "0", "1", "2", "3", "4", "5" }, Default = 2, Tooltip = "Higher tiers open as you clear lower ones." })
+
+-- Equipped team display (display only): the game has ONE equipped team of up to 5 units, no saved team presets. Each tile is a live 3D
+-- portrait of the champion in that slot (a ViewportFrame of the game's own character model) with its level, refreshed every few seconds.
+local teamBox = Tabs.Raid:AddLeftGroupbox("Equipped Team", "users")
+local TEAM_TILES = 5
+local tileFrame = Instance.new("Frame")
+tileFrame.BackgroundTransparency = 1
+tileFrame.Size = UDim2.new(1, 0, 1, 0)
+local tileLayout = Instance.new("UIListLayout")
+tileLayout.FillDirection = Enum.FillDirection.Horizontal
+tileLayout.Padding = UDim.new(0, 6)
+tileLayout.Parent = tileFrame
+local tiles = {}
+for i = 1, TEAM_TILES do
+	local t = {}
+	t.frame = Instance.new("Frame")
+	t.frame.Size = UDim2.fromOffset(64, 84)
+	t.frame.BackgroundColor3 = Library.Scheme.MainColor
+	t.frame.Parent = tileFrame
+	local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 8) corner.Parent = t.frame
+	local stroke = Instance.new("UIStroke") stroke.Color = Library.Scheme.OutlineColor stroke.Thickness = 1 stroke.Parent = t.frame
+	t.vp = Instance.new("ViewportFrame")
+	t.vp.BackgroundTransparency = 1
+	t.vp.Size = UDim2.new(1, -6, 1, -24)
+	t.vp.Position = UDim2.fromOffset(3, 3)
+	t.vp.Parent = t.frame
+	t.cam = Instance.new("Camera") t.cam.Parent = t.vp
+	t.vp.CurrentCamera = t.cam
+	t.label = Instance.new("TextLabel")
+	t.label.BackgroundTransparency = 1
+	t.label.Size = UDim2.new(1, -4, 0, 18)
+	t.label.Position = UDim2.new(0, 2, 1, -20)
+	t.label.TextColor3 = Library.Scheme.FontColor
+	t.label.TextSize = 12
+	t.label.FontFace = Library.Scheme.Font
+	t.label.TextTruncate = Enum.TextTruncate.AtEnd
+	t.label.Text = tostring(i)
+	t.label.Parent = t.frame
+	tiles[i] = t
+end
+teamBox:AddUIPassthrough("TeamTiles", { Instance = tileFrame, Height = 88 })
+
+local function modelFor(id)
+	local RS = game:GetService("ReplicatedStorage")
+	for _, folder in { "CharactersSkinned", "Characters" } do
+		local f = RS:FindFirstChild(folder)
+		local m = f and f:FindFirstChild(id)
+		if m then return m end
+	end
+end
+local function refreshTiles()
+	local g = bind()
+	if not g then return end
+	local team = g.Data:get("EquippedChampions") or {}
+	local champs = g.Data:get("Champions") or {}
+	local LC = require(game:GetService("ReplicatedStorage").Config.LevelConfig)
+	for i, t in tiles do
+		local c = champs[team[i]]
+		local key = c and (c.id .. ":" .. tostring(team[i])) or ""
+		if t.shown ~= key then
+			t.shown = key
+			for _, ch in t.vp:GetChildren() do if ch ~= t.cam then ch:Destroy() end end
+			if c then
+				local src = modelFor(c.id)
+				if src then
+					local clone = src:Clone()
+					for _, d in clone:GetDescendants() do if d:IsA("Script") or d:IsA("LocalScript") then d:Destroy() end end
+					clone.Parent = t.vp
+					local cf, size = clone:GetBoundingBox()
+					local focus = cf.Position + Vector3.new(0, size.Y * 0.15, 0)
+					t.cam.CFrame = CFrame.lookAt(focus + Vector3.new(0, 0, math.max(size.Magnitude * 0.7, 4)), focus)
+				end
+			end
+		end
+		local okl, r = pcall(LC.resolve, c or {})
+		t.label.Text = c and (("L%d %s"):format(okl and r.level or 1, c.id:gsub("_", " "))) or tostring(i)
+	end
+end
+task.spawn(function()
+	task.wait(5)
+	while alive do
+		pcall(refreshTiles)
+		task.wait(4)
+	end
+end)
+
+ab:AddToggle("RaidRejoin", { Text = "Rejoin private server after a raid", Default = false, Tooltip = "The raid returns you to a public server. This closes the game so RoDock relaunches it into your private server. Needs RoDock." })
+local raidsFile = ROOT .. "/raids_done_" .. LP.UserId .. ".txt"
+local raidsDone = tonumber(isfile(raidsFile) and readfile(raidsFile)) or 0
+ab:AddButton("Reset raid counter", function()
+	raidsDone = 0
+	pcall(writefile, raidsFile, "0")
+	setBit("raid", "Raid: counter reset")
+end)
+
+local function pressText(text) -- press a visible button by its label, like a click
+	for _, d in LP.PlayerGui:GetDescendants() do
+		if d:IsA("TextLabel") and d.Text == text and d.Visible then
+			local b = d
+			while b and not b:IsA("GuiButton") do b = b.Parent end
+			if b then
+				for _, sig in { "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up" } do pcall(firesignal, b[sig]) end
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local overSeen, shutJob
+task.spawn(function()
+	task.wait(15)
+	while alive do
+		if Toggles.AutoRaid.Value then
+			local ok, err = xpcall(function()
+				local RS = game:GetService("ReplicatedStorage")
+				local g = bind()
+				if not g then return end
+				if game.PlaceId == RAID_PLACE then
+					if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+					local over = false
+					for _, d in LP.PlayerGui:GetDescendants() do
+						if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
+					end
+					if not over then overSeen = false return end
+					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
+					overSeen = true
+					-- the Return button is there: raid over (won or lost) -> chest, count, leave
+					for _, c in game:GetService("CollectionService"):GetTagged("Chest") do
+						local id = c:GetAttribute("ChestId")
+						if id then g.N.OpenChest:FireServer(id) end
+					end
+					raidsDone += 1
+					pcall(writefile, raidsFile, tostring(raidsDone))
+					setBit("raid", ("Raid: finished %d"):format(raidsDone))
+					task.wait(3) -- let the chest open before leaving
+					if Options.RaidAfter.Value == "Retry" then
+						g.N.MatchResults_SetVote:FireServer("retry", 1) -- what the results screen's Retry sends (recorded)
+					else
+						pressText("Return")
+					end
+					task.wait(15)
+				elseif game.PlaceId == OVERWORLD_PLACE then
+					if Toggles.RaidRejoin.Value and raidsDone > 0 and shutJob ~= game.JobId and #game:GetService("Players"):GetPlayers() > 3 then
+						shutJob = game.JobId
+						setBit("raid", "Raid: closing the game so RoDock rejoins the private server")
+						task.wait(2)
+						game:Shutdown()
+						return
+					end
+					local Lobby = require(RS.Client.services.ClientLobbyService)
+					if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return end -- already in a room
+					raidBusy = true
+					setBit("raid", "Raid: starting")
+					local trig = workspace.Maps.champion_city.Behaviour.RaidTrigger
+					local root = hrp()
+					if root and (trig.Position - root.Position).Magnitude > 80 then
+						pcall(require(RS.Client.services.ClientHubWarpService).Warp, "Raids", function() end)
+						task.wait(8)
+						root = hrp()
+					end
+					for _ = 1, 8 do -- script teleports over ~50 studs are refused, so finish the walk in hops
+						local d = trig.Position - root.Position
+						if d.Magnitude <= 6 then break end
+						root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 4))
+						task.wait(0.4)
+					end
+					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", tonumber(Options.RaidTier.Value))
+					task.wait(1.5)
+					Lobby.SetReady(true, 1) -- the second argument is the teleport-transition ticket (the recorded call sends 1)
+					task.wait(20)
+				end
+			end, debug.traceback)
+			raidBusy = false
+			if not ok then warn("[Zeno Hub] raid:", err) end
+		end
+		task.wait(5)
+	end
+end)
+
 -- ===== ANTI-AFK (always on, no toggle) =====
 local idled = LP.Idled:Connect(function()
 	VirtualUser:CaptureController()
@@ -519,6 +720,37 @@ local set = Tabs.Settings:AddLeftGroupbox("Menu", "wrench")
 set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
 set:AddButton("Unload", function() Library:Unload() end)
 Library.ToggleKeybind = Options.MenuKeybind
+
+-- UI opacity: fades the window's backgrounds, images and outlines (text stays solid so it stays readable). Originals are remembered so
+-- 100% restores the look exactly. Popups created later (dropdown lists) keep their normal look.
+local uiOriginal = setmetatable({}, { __mode = "k" })
+local function applyOpacity(op)
+	local gui = (gethui and gethui() or game:GetService("CoreGui")):FindFirstChild("Obsidian")
+	if not gui then return end
+	local fade = 1 - op
+	for _, d in gui:GetDescendants() do
+		local o = uiOriginal[d]
+		if not o then
+			o = {}
+			if d:IsA("GuiObject") then
+				o.bg = d.BackgroundTransparency
+				if d:IsA("ImageLabel") or d:IsA("ImageButton") then o.img = d.ImageTransparency end
+			elseif d:IsA("UIStroke") then
+				o.stroke = d.Transparency
+			end
+			uiOriginal[d] = o
+		end
+		if o.bg then d.BackgroundTransparency = o.bg + (1 - o.bg) * fade end
+		if o.img then d.ImageTransparency = o.img + (1 - o.img) * fade end
+		if o.stroke then d.Transparency = o.stroke + (1 - o.stroke) * fade end
+	end
+end
+set:AddSlider("UiOpacity", {
+	Text = "UI Opacity", Default = 100, Min = 20, Max = 100, Rounding = 0, Suffix = "%",
+	Tooltip = "Fades the window so you can see the game through it. Text stays solid.",
+	Callback = function(v) applyOpacity(v / 100) end,
+})
+task.delay(2, function() applyOpacity(Options.UiOpacity.Value / 100) end) -- after the saved config has loaded
 
 ThemeManager:SetLibrary(Library)
 SaveManager:SetLibrary(Library)
