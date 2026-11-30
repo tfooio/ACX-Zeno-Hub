@@ -524,7 +524,7 @@ fd:AddToggle("AutoFeed", { Text = "Auto Feed Fruit", Default = false, Tooltip = 
 fd:AddDropdown("FeedCap", { Text = "Feed up to", Values = { "Soft cap", "Hard cap" }, Default = 1, Tooltip = "Soft cap: 10 levels per world you have reached. Hard cap: 10 more. Kills past the soft cap give less XP, fruit does not." })
 fd:AddDropdown("FeedUnits", { Text = "Champions", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Pick the champions to level. Nothing is fed until you pick at least one." })
 fd:AddDropdown("FeedFruit", { Text = "Fruit to use", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Leave empty to use every world fruit you own." })
-local feedUid = {} -- dropdown label -> champion uid
+local feedUid, feedFruitId = {}, {} -- dropdown label -> champion uid / fruit id
 local function refreshFeedLists()
 	local g = bind()
 	if not (g.Data and g.ID) then return end
@@ -539,7 +539,11 @@ local function refreshFeedLists()
 	table.sort(labels)
 	local fruit = {}
 	for id, n in g.Data:get("Items") or {} do
-		if n > 0 and g.ID.getFood(id) and not g.ID.getLevelUp(id) then fruit[#fruit + 1] = id end
+		if n > 0 and g.ID.getFood(id) and not g.ID.getLevelUp(id) then
+			local label = g.ID.get(id).displayName -- the game's own name, e.g. pirate_fruit = "Tide Fruit"
+			feedFruitId[label] = id
+			fruit[#fruit + 1] = label
+		end
 	end
 	table.sort(fruit)
 	for opt, values in { FeedUnits = labels, FeedFruit = fruit } do
@@ -562,7 +566,7 @@ local function feedStep()
 	local cleared = g.Data:get("ClearedBosses")
 	local cap = Options.FeedCap.Value == "Hard cap" and g.CLC.hardForCleared(cleared) or g.CLC.forCleared(cleared)
 	local wanted = {}
-	for id in Options.FeedFruit.Value do wanted[id] = true end
+	for label in Options.FeedFruit.Value do wanted[feedFruitId[label] or label] = true end
 	local anyWanted = next(wanted) ~= nil
 	for label in Options.FeedUnits.Value do
 		local uid = feedUid[label]
