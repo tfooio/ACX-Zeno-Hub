@@ -921,7 +921,7 @@ local function reportRun(kind, title, stage, victory)
 				color = victory == nil and 0x5865F2 or (won and 0x2ECC71 or 0xE74C3C),
 				fields = {
 					{ name = "Drops", value = #dropList > 0 and table.concat(dropList, "\n") or "None" },
-					{ name = "Balances", value = #bal > 0 and table.concat(bal, " · ") or "-" },
+					{ name = "Balances", value = #bal > 0 and table.concat(bal, "\n") or "-" }, -- one resource per line (owner)
 				},
 				footer = { text = LP.Name .. " · Zeno Hub" },
 				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
