@@ -4,6 +4,13 @@ local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local LP = Players.LocalPlayer
 local env = getgenv()
+-- Speed rule (owner, 2026-11-30): no waits unless something needs one. Loops that used to sleep a fixed 5-25 s at start now wait for the game's own loading screen
+-- (JoinLoadingScreen) to be gone instead. Do not touch the world before that: it stuck the game at 32% "Syncing the world".
+local function gameReady()
+	local pg = LP:FindFirstChild("PlayerGui")
+	return game:IsLoaded() and LP.Character ~= nil and pg ~= nil and pg:FindFirstChild("JoinLoadingScreen") == nil
+end
+local function waitReady() while not gameReady() do task.wait(0.25) end end
 
 if game.GameId ~= 10778033190 then -- Anime Champions X only (the lobby, hub and every instance share this GameId)
 	warn("[Zeno Hub] This script only runs in Anime Champions X.")
@@ -234,6 +241,7 @@ local Tabs = {
 	Quests = Window:AddTab("Quests", "scroll"),
 	Units = Window:AddTab("Units", "users"),
 	Misc = Window:AddTab("Misc", "ellipsis"),
+	Discord = Window:AddTab("Discord", "message-square"),
 	Settings = Window:AddTab("Settings", "settings"),
 }
 
@@ -436,6 +444,14 @@ sm:AddButton("Reset spent counter", function()
 	setBit("summon", "Summon: counter reset")
 end)
 
+local reportSummon -- set by the Discord section: reportSummon(banner, pullResult)
+local gemsExpected, pullsSinceSave = nil, 0 -- gems we expect to hold after the last pull (the data store can lag a moment behind the server, so never trust a higher number)
+Toggles.AutoSummon:OnChanged(function()
+	if not Toggles.AutoSummon.Value then
+		gemsExpected = nil
+		pcall(writefile, spentFile, tostring(spent))
+	end
+end)
 task.spawn(function()
 	while alive do
 		if Toggles.AutoSummon.Value then
@@ -445,11 +461,12 @@ task.spawn(function()
 				local banner, count = Options.SummonBanner.Value, tonumber(Options.SummonCount.Value)
 				if not (g.Data:get("UnlockedBanners") or {})[banner] then
 					setBit("summon", "Summon: unlock the " .. banner .. " banner in game first")
+					task.wait(1)
 					return
 				end
 				local items = g.Data:get("Items") or {}
-				local before = items.gems or 0
-				local worst = pullPrice * count -- starts at the 100-gem default; replaced by the real price read back after the first pull
+				local before = math.min(items.gems or 0, gemsExpected or math.huge)
+				local worst = pullPrice * count -- starts at the 100-gem default; replaced by the real price read back after a pull
 				if before - worst < Options.GemReserve.Value then
 					setBit("summon", "Summon: stopped at the gem reserve")
 					Toggles.AutoSummon:SetValue(false)
@@ -458,21 +475,27 @@ task.spawn(function()
 				local booster = Options.SummonBooster.Value
 				if booster == "None" or count ~= 10 or (items[booster] or 0) < 1 then booster = nil end
 				local pulled, res = pcall(g.N.PullFromBanner.InvokeServer, g.N.PullFromBanner, banner, count, booster)
-				task.wait(1)
 				if pulled and res then
-					local cost = math.max(0, before - ((g.Data:get("Items") or {}).gems or before))
-					if cost > 0 then pullPrice = cost / count end
+					local read = (g.Data:get("Items") or {}).gems or before
+					local cost = before - read
+					if cost > 0 then pullPrice = cost / count else cost = pullPrice * count end -- data not updated yet: the known price
+					gemsExpected = before - cost
 					spent += cost
-					pcall(writefile, spentFile, tostring(spent))
+					pullsSinceSave += 1
+					if pullsSinceSave >= 10 then pullsSinceSave = 0 pcall(writefile, spentFile, tostring(spent)) end
 					setBit("summon", ("Summon: spent %d gems"):format(spent))
+					if reportSummon then task.spawn(reportSummon, banner, res) end
 				else
 					setBit("summon", "Summon: pull refused")
-					task.wait(5)
+					log("ERROR summon pull refused", tostring(res))
+					task.wait(5) -- a refusal is logged and backed off, never hammered
 				end
 			end, debug.traceback)
 			if not ok then log("ERROR summon", err) task.wait(3) end
+			task.wait(0.1) -- the pull already waits for the server's answer; 0.1 s keeps a 10-pull loop from flooding the game with reveal data and lagging it
+		else
+			task.wait(0.25)
 		end
-		task.wait(2)
 	end
 end)
 
@@ -500,7 +523,7 @@ local function claimAll()
 	setBit("claim", "Last claim: " .. os.date("%H:%M:%S"))
 end
 task.spawn(function()
-	task.wait(10)
+	waitReady()
 	while alive do
 		if Toggles.AutoClaim.Value then
 			local ok, err = xpcall(claimAll, debug.traceback)
@@ -516,7 +539,7 @@ end)
 -- the same id a second time paid 0 (the server counts each id once; all pieces of a burst share one id). So no walking is needed.
 local claimedDrops = {} -- dropId -> os.clock() it was sent
 task.spawn(function()
-	task.wait(10)
+	waitReady()
 	while alive do
 		local ok, err = xpcall(function()
 			local g = bind()
@@ -619,7 +642,7 @@ local function feedStep()
 	end
 end
 task.spawn(function()
-	task.wait(12)
+	waitReady()
 	local lastList = 0
 	while alive do
 		if os.clock() - lastList > 20 then
@@ -710,7 +733,7 @@ end)
 -- Posts an embed after every raid and boss, in the style of the Anime Adventures hub report: author line, "Victory - <title>", a stats line, Rewards/Drops from the
 -- AwardDrops remote, Balances, footer. The URL is typed by the player into the box below and is saved only in the per-account settings in the executor workspace;
 -- it is never part of the script. Needs the executor's request(); only discord.com / discordapp.com webhook URLs (or http://127.0.0.1 for testing) are accepted.
-local wh = Tabs.Settings:AddRightGroupbox("Discord", "message-square")
+local wh = Tabs.Discord:AddLeftGroupbox("Webhook", "message-square")
 wh:AddToggle("WebhookOn", { Text = "Send results to Discord", Default = false, Tooltip = "Posts a report after every raid and boss to the webhook below." })
 wh:AddInput("WebhookUrl", { Text = "Webhook URL", Default = "", Placeholder = "https://discord.com/api/webhooks/...", Finished = true })
 local function validWebhook(url)
@@ -733,7 +756,7 @@ local function snapshot()
 	return { kills = st.TotalKills or 0, damage = st.TotalDamageDealt or 0, t = os.clock() }
 end
 task.spawn(function()
-	task.wait(5)
+	waitReady()
 	local g = bind()
 	runStart = snapshot()
 	local drops = g.N and g.N.AwardDrops
@@ -814,6 +837,85 @@ wh:AddButton("Send test", function()
 	local prev = Toggles.WebhookOn.Value
 	Toggles.WebhookOn:SetValue(true)
 	task.spawn(function() reportRun("Test", "Zeno Hub test", "Stage 1", true) Toggles.WebhookOn:SetValue(prev) end)
+end)
+
+-- Summon alerts: every champion a pull gives in the chosen rarities (and every shiny), with its details. The pull answer is { results = { { championData = { id, shiny, ... } } } }
+-- (ClientBannerService.order_reveal_results); rarity, class and element come from CharacterDefs, the display name of a rarity from RarityConfig ("Secret" shows as "Cosmic").
+-- UNVERIFIED live: the extra fields of championData (stat_rolls, traits); they are shown only when present. Embeds are batched (10 per message, 1.2 s apart) so a fast Auto Summon cannot trip Discord's rate limit.
+local sw = Tabs.Discord:AddRightGroupbox("Summon alerts", "sparkles")
+sw:AddToggle("SummonWebhook", { Text = "Send summons to Discord", Default = false, Tooltip = "Posts each champion you summon in the rarities below, with its details." })
+sw:AddDropdown("SummonWebhookRarities", { Text = "Rarities", Values = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Cosmic" }, Multi = true, Default = {}, Tooltip = "Cosmic is the game's Secret rarity." })
+sw:AddToggle("SummonWebhookShiny", { Text = "Always send shinies", Default = true, Tooltip = "Sends every shiny, whatever its rarity." })
+Options.SummonWebhookRarities:SetValue({ Legendary = true, Mythic = true, Cosmic = true })
+local RARITY_COLOR = { Common = 0x95A5A6, Rare = 0x3498DB, Epic = 0x9B59B6, Legendary = 0xF1C40F, Mythic = 0xE74C3C, Cosmic = 0x00E5FF }
+local summonQueue = {}
+local function summonEmbed(banner, cd, def, rarity, shiny)
+	local rolls = {}
+	if type(cd.stat_rolls) == "table" then
+		for _, stat in { "vitality", "spirit", "strength" } do
+			local r = cd.stat_rolls[stat]
+			if type(r) == "table" and r.grade then rolls[#rolls + 1] = ("%s **%s**"):format(stat:sub(1, 1):upper() .. stat:sub(2), tostring(r.grade)) end
+		end
+	end
+	local traits = {}
+	if type(cd.traits) == "table" then for k, v in cd.traits do traits[#traits + 1] = tostring(type(k) == "string" and k or v) end end
+	local fields = { { name = "Details", value = ("Banner **%s** · Class **%s** · Element **%s**"):format(banner, tostring(def.class or "?"), tostring(def.element or "?")) } }
+	if #rolls > 0 then fields[#fields + 1] = { name = "Stat grades", value = table.concat(rolls, " · ") } end
+	if #traits > 0 then fields[#fields + 1] = { name = "Traits", value = table.concat(traits, ", ") } end
+	return {
+		author = { name = "Anime Champions X · Summon" },
+		title = (shiny and "★ Shiny " or "") .. rarity .. " - " .. tostring(def.displayName or cd.id),
+		color = shiny and 0xFFD700 or (RARITY_COLOR[rarity] or 0x5865F2),
+		fields = fields,
+		footer = { text = LP.Name .. " · Zeno Hub" },
+		timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+	}
+end
+reportSummon = function(banner, res)
+	if not (Toggles.SummonWebhook.Value and validWebhook(Options.WebhookUrl.Value)) or type(res) ~= "table" then return end
+	local ok, err = xpcall(function()
+		local RS = game:GetService("ReplicatedStorage")
+		local CD, RC = require(RS.Shared.CharacterDefs), require(RS.Config.RarityConfig)
+		local chosen = Options.SummonWebhookRarities.Value
+		for _, r in res.results or {} do
+			local cd = r.championData
+			local def = cd and CD.get(cd.id)
+			if def then
+				local rarity = RC.getDisplayName(def.rarity)
+				local shiny = cd.shiny == true
+				if chosen[rarity] or (shiny and Toggles.SummonWebhookShiny.Value) then summonQueue[#summonQueue + 1] = summonEmbed(banner, cd, def, rarity, shiny) end
+			end
+		end
+	end, debug.traceback)
+	if not ok then log("ERROR summon webhook", err) end
+end
+task.spawn(function()
+	while alive do
+		if #summonQueue > 0 then
+			local batch = {}
+			while #summonQueue > 0 and #batch < 10 do batch[#batch + 1] = table.remove(summonQueue, 1) end
+			local ok, err = xpcall(sendWebhook, debug.traceback, { username = "Zeno Hub", embeds = batch })
+			if not ok then log("ERROR summon webhook send", err) end
+			task.wait(1.2)
+		else
+			task.wait(0.25)
+		end
+	end
+end)
+sw:AddButton("Send test summon", function()
+	if not validWebhook(Options.WebhookUrl.Value) then Library:Notify("Paste a Discord webhook URL first.") return end
+	local g = bind()
+	local champs = g.Data and g.Data:get("Champions") or {}
+	local _, cd = next(champs)
+	if not cd then return end
+	local prevOn = Toggles.SummonWebhook.Value
+	Toggles.SummonWebhook:SetValue(true)
+	local prevSel = table.clone(Options.SummonWebhookRarities.Value)
+	local CDefs, RC = require(game:GetService("ReplicatedStorage").Shared.CharacterDefs), require(game:GetService("ReplicatedStorage").Config.RarityConfig)
+	Options.SummonWebhookRarities:SetValue({ [RC.getDisplayName(CDefs.get(cd.id).rarity)] = true })
+	reportSummon("test", { results = { { championData = cd } } })
+	Options.SummonWebhookRarities:SetValue(prevSel)
+	Toggles.SummonWebhook:SetValue(prevOn)
 end)
 
 -- ===== AUTO RAID =====
@@ -969,7 +1071,7 @@ local function refreshTiles()
 	end
 end
 task.spawn(function()
-	task.wait(5)
+	waitReady()
 	while alive do
 		local ok, err = xpcall(refreshTiles, debug.traceback)
 		if not ok then log("ERROR tiles", err) end
@@ -1001,7 +1103,7 @@ end
 
 local overSeen
 task.spawn(function()
-	task.wait(15)
+	waitReady()
 	while alive do
 		if Toggles.AutoRaid.Value then
 			local ok, err = xpcall(function()
@@ -1030,13 +1132,13 @@ task.spawn(function()
 					lastOutcome = nil
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
-					task.wait(3) -- let the chest open before leaving
+					task.wait(1) -- the small chest opens at once; the big one is left closed, so nothing else to wait for
 					if Options.RaidAfter.Value == "Retry" then
 						g.N.MatchResults_SetVote:FireServer("retry", 1) -- what the results screen's Retry sends (recorded)
 					else
 						pressText("Return")
 					end
-					task.wait(15)
+					task.wait(2) -- overSeen keeps this results screen from being handled twice
 				elseif game.PlaceId == OVERWORLD_PLACE then
 					local Lobby = require(RS.Client.services.ClientLobbyService)
 					if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return end -- already in a room
@@ -1072,7 +1174,7 @@ task.spawn(function()
 			raidBusy = false
 			if not ok then log("ERROR raid", err) task.wait(3) end
 		end
-		task.wait(5)
+		task.wait(game.PlaceId == RAID_PLACE and 1 or 5) -- inside a raid: notice the results screen at once
 	end
 end)
 
@@ -1229,12 +1331,130 @@ local function bossStep()
 	end
 end
 task.spawn(function()
-	task.wait(15)
+	waitReady()
 	while alive do
 		if Toggles.AutoBoss.Value then
 			local ok, err = xpcall(bossStep, debug.traceback)
 			raidBusy = false
 			if not ok then log("ERROR boss", err) task.wait(3) end
+		end
+		task.wait(3)
+	end
+end)
+
+-- ===== AUTO QUEST =====
+-- Works through the main quest lines of every open world (lines that are not postWorld), in world order, then the frontier world's boss. See docs/features/auto-quest.md.
+-- Verified 2026-11-30: AcceptNpcQuest:InvokeServer(npcId, questId) works from anywhere; ClaimQuest:InvokeServer(questId) pays; Overworld_Travel moves between worlds.
+-- Done by this step: accept, claim, kill / event objectives (Auto Farm in the quest's world), boss objective (Auto Boss on the frontier world).
+-- NOT automated yet (UNVERIFIED how): mission, find, collect, equip, repair, discover, stat, meet, flag, pass. A quest that needs one is skipped for 10 min and logged once.
+-- A kill/event quest whose counter does not move for 6 min is skipped for 30 min.
+local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
+qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
+Toggles.AutoQuest:OnChanged(function()
+	if Toggles.AutoQuest.Value then
+		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+	end
+end)
+Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end end)
+local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
+local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
+local questStartedBoss = false
+local SUPPORTED_KILL = { kill = true, event = true }
+local function questStep()
+	if game.PlaceId ~= OVERWORLD_PLACE then return end
+	local g = bind()
+	if not (g.N and g.Data) then return end
+	local RS = game:GetService("ReplicatedStorage")
+	local Q, QL = require(RS.Config.Quests), require(RS.Shared.QuestLogic)
+	local ctx = require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientQuestContext))
+	local cleared, claimed = ctx.clearedBosses or {}, ctx.claimedQuestlines or {}
+	local now = os.clock()
+	local frontier
+	for i, w in QUEST_WORLDS do
+		if (i == 1 or cleared[QUEST_WORLDS[i - 1]]) and not cleared[w] then frontier = w break end
+	end
+	if questStartedBoss and (not frontier or cleared[Options.BossWorld.Value]) then
+		questStartedBoss = false
+		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+	end
+	for i, w in QUEST_WORLDS do
+		if i > 1 and not cleared[QUEST_WORLDS[i - 1]] then break end -- world not open
+		for _, line in Q.worldLines(w) do
+			if not line.postWorld then
+				local qid = line.quests[(claimed[line.id] or 0) + 1]
+				if qid and (questSkip[qid] or 0) < now then
+					local state = QL.getQuestState(qid, ctx)
+					if state == "claimable" then
+						local ok, res = pcall(g.N.ClaimQuest.InvokeServer, g.N.ClaimQuest, qid)
+						log("INFO quest claim", qid, tostring(ok), tostring(res))
+						if not (ok and res) then questSkip[qid] = now + 120 end
+						setBit("raid", "Quest: claimed " .. qid)
+						return
+					elseif state == "locked" then
+						local offer = QL.getOffer(qid, ctx)
+						if offer and offer.available then
+							local ok, res = pcall(g.N.AcceptNpcQuest.InvokeServer, g.N.AcceptNpcQuest, offer.npcId, qid)
+							log("INFO quest accept", qid, offer.npcId, tostring(ok), tostring(res))
+							if not (ok and res) then questSkip[qid] = now + 120 end
+							setBit("raid", "Quest: accepted " .. qid)
+							return
+						end
+					elseif state == "in_progress" then
+						local quest = Q.getQuest(qid)
+						local _, obj = QL.nextObjective(quest, QL.evaluateQuest(quest, ctx, ctx.questProgress[qid]))
+						if obj and obj.kind == "boss" then
+							-- handled below, after the quests that can run now
+						elseif obj and SUPPORTED_KILL[obj.kind] then
+							local sum = 0
+							for _, n in (ctx.questProgress[qid] or {}).counts or {} do sum += n end
+							local watch = questWatch[qid]
+							if not watch or watch.sum ~= sum then questWatch[qid] = { sum = sum, since = now }
+							elseif now - watch.since > 360 then
+								log("INFO quest no progress for 6 min, skipping", qid, obj.kind, tostring(obj.event or obj.enemyId or obj.enemyElement))
+								questSkip[qid], questWatch[qid] = now + 1800, nil
+								return
+							end
+							local where = obj.enemyWorld or Q.worldOf(qid) or w
+							local attr = require(RS.Config.OverworldMode).CurrentWorldAttribute
+							if LP:GetAttribute(attr) ~= where then
+								local ok, err = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, where)
+								if not ok then log("ERROR quest travel", where, err) end
+								task.wait(5)
+							end
+							if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+							setBit("raid", ("Quest: %s (%s %s)"):format(qid, obj.kind, tostring(obj.event or obj.enemyId or obj.enemyElement or "")))
+							return
+						elseif obj and not questLogged[qid] then
+							questLogged[qid] = true
+							log("INFO quest needs a step that is not automated, skipping", qid, obj.kind)
+							questSkip[qid] = now + 600
+						else
+							questSkip[qid] = now + 600
+						end
+					end
+				end
+			end
+		end
+	end
+	if frontier then -- no quest left that can run: the frontier world's boss opens the next world
+		if not Toggles.AutoBoss.Value then
+			Options.BossWorld:SetValue(frontier)
+			questStartedBoss = true
+			Toggles.AutoBoss:SetValue(true)
+			log("INFO quest: starting the boss of", frontier)
+		end
+		setBit("raid", "Quest: boss of " .. frontier)
+	else
+		setBit("raid", "Quest: nothing left to do")
+	end
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.AutoQuest.Value then
+			local ok, err = xpcall(questStep, debug.traceback)
+			if not ok then log("ERROR quest", err) task.wait(5) end
 		end
 		task.wait(3)
 	end
@@ -1292,7 +1512,7 @@ local function unlockStep()
 	end
 end
 task.spawn(function()
-	task.wait(20)
+	waitReady()
 	while alive do
 		if Toggles.AutoUnlockBanners.Value then
 			local ok, err = xpcall(unlockStep, debug.traceback)
@@ -1484,9 +1704,27 @@ local function perfOff()
 		end)
 	end
 end
+-- Never touch the world while the game is still booting: the game's own loading screen (JoinLoadingScreen) stuck at 32% "Syncing the world" on 2026-11-30
+-- when the saved Performance Mode ran its sweep at game start. game:IsLoaded() is true long before the game's boot ends, so wait for the loading screen to go.
+local perfToken = 0
 Toggles.PerfMode:OnChanged(function()
-	local ok, err = pcall(Toggles.PerfMode.Value and perfOn or perfOff)
-	if not ok then log("ERROR perf toggle", err) end
+	perfToken += 1
+	local mine = perfToken
+	if not Toggles.PerfMode.Value then
+		local ok, err = pcall(perfOff)
+		if not ok then log("ERROR perf toggle", err) end
+		return
+	end
+	task.spawn(function()
+		local t0 = os.clock()
+		while mine == perfToken and not gameReady() and os.clock() - t0 < 600 do task.wait(1) end
+		if mine ~= perfToken then return end
+		if os.clock() - t0 > 1 then task.wait(8) end -- let the game finish its first frames
+		if mine ~= perfToken then return end
+		log("INFO perf mode starting after", math.floor(os.clock() - t0), "s")
+		local ok, err = pcall(perfOn)
+		if not ok then log("ERROR perf toggle", err) end
+	end)
 end)
 Library:OnUnload(function() if perfConn then perfConn:Disconnect() end pcall(RunService.Set3dRenderingEnabled, RunService, true) end)
 
