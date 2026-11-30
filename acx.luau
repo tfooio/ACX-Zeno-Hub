@@ -17,6 +17,35 @@ local ROOT = "AnimeChampionsX"
 local CACHE = ROOT .. "/Cache"
 if not isfolder(ROOT) then makefolder(ROOT) end
 if not isfolder(CACHE) then makefolder(CACHE) end
+
+-- Log file AnimeChampionsX/Logs/<name>_<date>.log: one line per fact, grep ERROR to find failures. The same line within 60 s is written once,
+-- so a loop that fails every second does not flood the file. (Added 2026-11-30: the executor console is not captured by the dev tools.)
+local LOGDIR = ROOT .. "/Logs"
+if not isfolder(LOGDIR) then makefolder(LOGDIR) end
+local logFile = ("%s/%s_%s.log"):format(LOGDIR, LP.Name, os.date("%Y-%m-%d"))
+local lastLog = {}
+local function log(...)
+	local parts = table.pack(...)
+	for i = 1, parts.n do parts[i] = tostring(parts[i]) end
+	local msg = table.concat(parts, " ", 1, parts.n):gsub("\n", " | ")
+	local now = os.clock()
+	if lastLog[msg] and now - lastLog[msg] < 60 then return end
+	lastLog[msg] = now
+	-- logging must never break the caller; if the disk write fails there is nowhere left to report it
+	pcall(function()
+		if not isfile(logFile) then writefile(logFile, "") end
+		appendfile(logFile, ("%s %s\n"):format(os.date("%H:%M:%S"), msg))
+	end)
+end
+log("INFO load", "place", game.PlaceId, "job", game.JobId, "identity", getthreadidentity and getthreadidentity() or "?")
+
+-- Thread identity theory (2026-11-30, from the AA hub): requiring/calling game modules can leave the thread below identity 8, after which
+-- Obsidian calls such as Label:SetText fail with "lacking capability Plugin". fixIdentity() restores it; set getgenv().ACXNoIdFix = true to
+-- test without it. The identity before/after the first bind is written to the log.
+local function fixIdentity()
+	if setthreadidentity and not env.ACXNoIdFix then setthreadidentity(8) end
+end
+
 local function fetch(file)
 	local cache = CACHE .. "/obsidian_" .. (file:gsub("/", "_"))
 	for try = 1, 3 do
@@ -67,12 +96,27 @@ local function pickTarget(list, mode, from)
 	end
 	return best
 end
+-- Sticky target (2026-11-30, owner saw units run back and forth between two packs): once a pack is being fought it stays the target until it
+-- is dead or cannot be reached; only then is a new one picked by priority. canReach(t) -> bool.
+local function stickyPick(list, cur, mode, from, canReach)
+	if cur then
+		for _, t in list do
+			if t.ref == cur and canReach(t) then return t end
+		end
+	end
+	return pickTarget(list, mode, from)
+end
 do -- self-check, runs on every load
 	local L = { { hp = 50, pos = Vector3.new(10, 0, 0) }, { hp = 10, pos = Vector3.new(30, 0, 0) }, { hp = 90, pos = Vector3.new(20, 0, 0) } }
 	assert(pickTarget(L, "Nearest", Vector3.zero).hp == 50)
 	assert(pickTarget(L, "Lowest HP", Vector3.zero).hp == 10)
 	assert(pickTarget(L, "Highest HP", Vector3.zero).hp == 90)
 	assert(pickTarget({}, "Nearest", Vector3.zero) == nil)
+	local A, B = { hp = 1, pos = Vector3.new(10, 0, 0), ref = "A" }, { hp = 1, pos = Vector3.new(5, 0, 0), ref = "B" }
+	local yes = function() return true end
+	assert(stickyPick({ A, B }, "A", "Nearest", Vector3.zero, yes) == A) -- B is nearer but A is already being fought
+	assert(stickyPick({ B }, "A", "Nearest", Vector3.zero, yes) == B) -- A is dead
+	assert(stickyPick({ A, B }, "A", "Nearest", Vector3.zero, function(t) return t ~= A end) == B) -- A unreachable
 end
 
 -- Numbered priority list with arrows (same widget as the Anime Adventures hub): type a number or use the arrows to move a row.
@@ -207,7 +251,10 @@ local function setBit(key, text) -- one status box for every feature; only touch
 	if bits.raid ~= "" then out ..= "\n" .. bits.raid end
 	if out ~= lastStatus then
 		lastStatus = out
-		pcall(status.SetText, status, out)
+		local idBefore = getthreadidentity and getthreadidentity() or "?"
+		fixIdentity() -- identity theory: the game's modules run between bind() and here
+		local ok, err = xpcall(status.SetText, debug.traceback, status, out) -- was a silent pcall (\"lacking capability Plugin\"); now the error is logged
+		if not ok then log("ERROR setText identity", idBefore, "->", getthreadidentity and getthreadidentity() or "?", err) end
 	end
 end
 local function setStatus(text) setBit("farm", text) end
@@ -222,24 +269,29 @@ main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every 
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
 
 local OVERWORLD_PLACE = 78266264678775 -- hub + Blue Planet; boss and stage fights run in other place instances
-local G -- the game's own modules, bound on first use so the hub still loads in places that lack them
+local G = {} -- the game's own modules, each bound on its own (a wrong path logs once and only disables what needs it)
 local function bind()
-	if G then return G end
-	local ok, res = pcall(function()
-		local RS = game:GetService("ReplicatedStorage")
-		return {
-			world = require(RS.Shared.ecs.world),
-			C = require(RS.Shared.Components),
-			TU = require(RS.Shared.utils.TeamUtils),
-			Packs = require(RS.Shared.combat.Packs),
-			rep = require(RS.Client.replicator),
-			N = require(RS.Network),
-			Orders = require(RS.Client.services.ClientUnitOrderService),
-			Data = require(RS.Client.services.ClientDataService).GetStore(),
-			MAX = require(RS.Config.CombatConfig).ATTACK_ORDER.MAX_DISTANCE,
-		}
-	end)
-	if ok then G = res end
+	local RS = game:GetService("ReplicatedStorage")
+	local before = getthreadidentity and getthreadidentity() or "?"
+	local function need(key, get)
+		if G[key] ~= nil then return end
+		local ok, res = xpcall(get, debug.traceback)
+		if ok then G[key] = res else log("ERROR bind " .. key, res) end
+	end
+	need("world", function() return require(RS.Shared.ecs.world) end)
+	need("C", function() return require(RS.Shared.Components) end)
+	need("TU", function() return require(RS.Shared.utils.TeamUtils) end)
+	need("Packs", function() return require(RS.Shared.combat.Packs) end)
+	need("rep", function() return require(RS.Client.replicator) end)
+	need("N", function() return require(RS.Network) end)
+	need("Orders", function() return require(RS.Client.services.ClientUnitOrderService) end)
+	need("Data", function() return require(RS.Client.services.ClientDataService).GetStore() end)
+	need("MAX", function() return require(RS.Config.CombatConfig).ATTACK_ORDER.MAX_DISTANCE end)
+	if not G.logged then
+		G.logged = true
+		log("INFO bind identity before", before, "after require", getthreadidentity and getthreadidentity() or "?", "noIdFix", tostring(env.ACXNoIdFix))
+	end
+	fixIdentity()
 	return G
 end
 
@@ -274,10 +326,11 @@ local function teamState(g, me)
 	return up, down
 end
 
+local curPack -- the pack the team is currently ordered to attack
 local function farmStep()
 	if raidBusy then return end
 	local g = bind()
-	if not g then setStatus("Auto Farm: no combat in this place") return end
+	if not (g.world and g.C and g.TU and g.Packs and g.rep and g.N and g.Orders and g.Data and g.MAX) then setStatus("Auto Farm: combat modules missing (see log)") return end
 	local root = hrp()
 	if not root then return end
 	local me
@@ -307,7 +360,13 @@ local function farmStep()
 		end
 	end
 	local reach = g.MAX - 15 -- flat distance an attack order can cover (the game's limit is 120)
-	local t = pickTarget(list, Options.Priority.Value, root.Position)
+	local t = stickyPick(list, curPack, Options.Priority.Value, root.Position, function(c)
+		return Toggles.TeleportToEnemies.Value or flatDist(c.pos, root.Position) <= reach
+	end)
+	if (t and t.ref) ~= curPack then
+		curPack = t and t.ref
+		if t then log(("INFO target hp=%d dist=%d packs=%d mode=%s"):format(t.hp, flatDist(t.pos, root.Position), #list, Options.Priority.Value)) end
+	end
 	if t then
 		local inRange = flatDist(t.pos, root.Position) <= reach
 		if Toggles.TeleportToEnemies.Value then
@@ -334,7 +393,7 @@ task.spawn(function()
 	while alive do
 		if Toggles.AutoFarm.Value then
 			local ok, err = xpcall(farmStep, debug.traceback)
-			if not ok then warn("[Zeno Hub] farm:", err) end
+			if not ok then log("ERROR farm", err) task.wait(3) end
 		end
 		task.wait(1)
 	end
@@ -367,7 +426,7 @@ task.spawn(function()
 		if Toggles.AutoSummon.Value then
 			local ok, err = xpcall(function()
 				local g = bind()
-				if not g then return end
+				if not (g.N and g.Data) then return end
 				local banner, count = Options.SummonBanner.Value, tonumber(Options.SummonCount.Value)
 				if not (g.Data:get("UnlockedBanners") or {})[banner] then
 					setBit("summon", "Summon: unlock the " .. banner .. " banner in game first")
@@ -401,7 +460,7 @@ task.spawn(function()
 					task.wait(5)
 				end
 			end, debug.traceback)
-			if not ok then warn("[Zeno Hub] summon:", err) end
+			if not ok then log("ERROR summon", err) task.wait(3) end
 		end
 		task.wait(2)
 	end
@@ -416,7 +475,7 @@ cl:AddToggle("AutoClaim", {
 })
 local function claimAll()
 	local g = bind()
-	if not g then return end
+	if not (g.N and g.Data) then return end
 	local function try(name, ...)
 		local r = g.N[name]
 		pcall(r.InvokeServer, r, ...)
@@ -435,7 +494,7 @@ task.spawn(function()
 	while alive do
 		if Toggles.AutoClaim.Value then
 			local ok, err = xpcall(claimAll, debug.traceback)
-			if not ok then warn("[Zeno Hub] claim:", err) end
+			if not ok then log("ERROR claim", err) task.wait(3) end
 		end
 		task.wait(30)
 	end
@@ -477,13 +536,15 @@ local votedAt
 task.spawn(function()
 	while alive do
 		if Toggles.AutoCards.Value then
-			pcall(function()
+			local ok, err = xpcall(function()
 				local RS = game:GetService("ReplicatedStorage")
 				local g = bind()
-				if not g then return end
+				if not g.N then return end
 				local im = require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientUIService.UIGlobals).RaidIntermission)
+				fixIdentity()
 				if type(im) == "string" then -- the game keeps it as a JSON string
 					local decoded, data = pcall(game:GetService("HttpService").JSONDecode, game:GetService("HttpService"), im)
+					if not decoded then log("ERROR cards json", data) end
 					im = decoded and data or nil
 				end
 				if type(im) == "table" and im.cards and im.startedAt ~= votedAt then
@@ -496,13 +557,15 @@ task.spawn(function()
 						local r = rank[id] or 1e9
 						if r < bestRank then best, bestRank = id, r end
 					end
+					log("INFO cards offered", table.concat(im.cards, ","), "voted", best)
 					g.N.Raid_VoteCard:FireServer(best)
 					task.wait(1.5)
 					g.N.Raid_ReadyNextStage:FireServer()
 				elseif type(im) == "table" and im.startedAt == votedAt then
 					g.N.Raid_ReadyNextStage:FireServer() -- keep readying until the next stage actually starts
 				end
-			end)
+			end, debug.traceback)
+			if not ok then log("ERROR cards", err) task.wait(3) end
 		end
 		task.wait(1)
 	end
@@ -578,10 +641,11 @@ local function modelFor(id)
 end
 local function refreshTiles()
 	local g = bind()
-	if not g then return end
+	if not g.Data then return end
 	local team = g.Data:get("EquippedChampions") or {}
 	local champs = g.Data:get("Champions") or {}
 	local LC = require(game:GetService("ReplicatedStorage").Config.LevelConfig)
+	fixIdentity()
 	for i, t in tiles do
 		local c = champs[team[i]]
 		local key = c and (c.id .. ":" .. tostring(team[i])) or ""
@@ -607,7 +671,8 @@ end
 task.spawn(function()
 	task.wait(5)
 	while alive do
-		pcall(refreshTiles)
+		local ok, err = xpcall(refreshTiles, debug.traceback)
+		if not ok then log("ERROR tiles", err) end
 		task.wait(4)
 	end
 end)
@@ -643,7 +708,7 @@ task.spawn(function()
 			local ok, err = xpcall(function()
 				local RS = game:GetService("ReplicatedStorage")
 				local g = bind()
-				if not g then return end
+				if not g.N then return end
 				if game.PlaceId == RAID_PLACE then
 					if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
 					local over = false
@@ -700,7 +765,7 @@ task.spawn(function()
 				end
 			end, debug.traceback)
 			raidBusy = false
-			if not ok then warn("[Zeno Hub] raid:", err) end
+			if not ok then log("ERROR raid", err) task.wait(3) end
 		end
 		task.wait(5)
 	end
@@ -765,12 +830,13 @@ ThemeManager:ApplyToTab(Tabs.Settings)
 local AUTO = "autosave"
 if isfile(ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json") then
 	local ok, err = SaveManager:Load(AUTO)
-	if not ok then warn("[ACX] autosave load failed:", err) end
+	if not ok then log("ERROR autosave load", err) end
 end
 task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine for a handful of settings
 	while alive do
 		task.wait(5)
-		pcall(SaveManager.Save, SaveManager, AUTO)
+		local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
+		if not ok then log("ERROR autosave", err) end
 	end
 end)
 
