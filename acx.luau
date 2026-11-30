@@ -1262,6 +1262,7 @@ local function pressText(text) -- press a visible button by its label, like a cl
 end
 
 local overSeen
+local resultsWaitSince = nil -- when the current results screen started being awaited (see the ERROR log below)
 task.spawn(function()
 	waitReady()
 	while alive do
@@ -1276,10 +1277,21 @@ task.spawn(function()
 					for _, d in LP.PlayerGui:GetDescendants() do
 						if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
 					end
-					if not over and lastOutcome then -- the fight is over but the results window did not open by itself (seen 2026-11-30): open it with its Results button
-						pressText("Results")
+					if not over and lastOutcome then
+						-- the fight is over but the results screen (VICTORY/DEFEAT, Return/Retry/Next, stats) has not finished its own open animation yet. CORRECTION
+						-- 2026-11-30: there is no on-screen button labelled "Results" to speed this up - a full UI dump at 0/1.5/3/5/8 s after 5 live wins (both Retry and
+						-- Return modes) never found that text anywhere; a "pressText(Results)" call here was dead code and has been removed. The screen reliably
+						-- finishes opening within 5-8 s on its own for a normal stage. CAUGHT LIVE 2026-11-30: the outcome banner also fires at the transition INTO a
+						-- raid's boss stage (own 5 min timer), not just at the raid's true end - that is not a stall, Auto Farm keeps fighting the boss in its own
+						-- loop regardless of this wait. So the "something is really wrong" threshold has to clear a full boss fight, not just the usual animation.
+						resultsWaitSince = resultsWaitSince or os.clock()
+						local waited = os.clock() - resultsWaitSince
+						if waited > 420 and math.floor(waited) % 60 == 0 then -- past a boss stage's own timer (5 min) + a buffer: now it is a real problem
+							log("ERROR raid results screen did not open", string.format("%.0f", waited), "s after", tostring(lastOutcome))
+						end
 						return
 					end
+					resultsWaitSince = nil
 					if not over then overSeen = false return end
 					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
 					overSeen = true
