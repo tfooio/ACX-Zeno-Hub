@@ -309,6 +309,7 @@ local function bind()
 	need("LC", function() return require(RS.Config.LevelConfig) end)
 	need("ID", function() return require(RS.Shared.ItemDefs) end)
 	need("CR", function() return require(RS.Shared.ChampionRules) end)
+	need("CD", function() return require(RS.Shared.CharacterDefs) end)
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -358,6 +359,26 @@ local function teamState(g, me)
 end
 
 local curPack -- the pack the team is currently ordered to attack
+-- Auto Quest sets this to { enemyId = "water_kunoichi" } or { element = "Fire" }: packs with a matching enemy are fought first (the rest only when none is around).
+-- An enemy's id is its CharacterModel's name and its element comes from CharacterDefs (checked live 2026-11-30: fire_jonin = Fire, snake_ninja = Nature).
+local questWant
+local questWantMatched = false -- true while at least one pack matches questWant (Auto Quest uses it to know when the guards of a quest item are gone)
+local function packMatches(g, pack, want, cen)
+	if want.near then return cen ~= nil and (cen - want.near).Magnitude <= (want.radius or 90) end -- a pack near a point (the guards of a quest item)
+	for _, m in g.Packs.activeMembers(pack) do
+		local model = g.world:get(m, g.C.CharacterModel)
+		local nm = typeof(model) == "Instance" and model.Name or nil
+		if nm then
+			if want.enemyId then
+				if nm == want.enemyId then return true end
+			elseif want.element and g.CD then
+				local ok, def = pcall(g.CD.get, nm)
+				if ok and def and def.element == want.element then return true end
+			end
+		end
+	end
+	return false
+end
 local function farmStep()
 	if raidBusy then return end
 	local g = bind()
@@ -385,10 +406,17 @@ local function farmStep()
 				if cen then
 					local hp = 0
 					for _, m in g.Packs.activeMembers(pack) do hp += g.world:get(m, g.C.CurrentHealth) or 0 end
-					list[#list + 1] = { hp = hp, pos = cen, ref = pack }
+					list[#list + 1] = { hp = hp, pos = cen, ref = pack, match = questWant ~= nil and packMatches(g, pack, questWant, cen) }
 				end
 			end
 		end
+	end
+	questWantMatched = false
+	if questWant then
+		local wanted = {}
+		for _, c in list do if c.match then wanted[#wanted + 1] = c end end
+		questWantMatched = #wanted > 0
+		if #wanted > 0 then list = wanted end
 	end
 	local reach = g.MAX - 15 -- flat distance an attack order can cover (the game's limit is 120)
 	local t = stickyPick(list, curPack, Options.Priority.Value, root.Position, function(c)
@@ -1031,14 +1059,40 @@ ab:AddDropdown("RaidChoice", { Text = "Raid", Values = RAID_NAMES, Default = 1 }
 ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
 -- Tiers 1-10 are listed, locked ones marked. The game has no top tier (enemy level +5 per tier), but rewards stop growing at tier 5 and the full chest
 -- starts at tier 7 (RaidRun.lastGrowthTier / FULL_CHEST_TIER), so 10 is plenty. A locked pick plays the highest open tier. "Highest" = newest open tier.
-ab:AddDropdown("RaidTier", { Text = "Tier", Values = { "Highest", "1 (open)", "2 (locked)", "3 (locked)", "4 (locked)", "5 (locked)", "6 (locked)", "7 (locked)", "8 (locked)", "9 (locked)", "10 (locked)" }, Default = 2,
-	Tooltip = "Clearing a tier opens the next one. Locked tiers cannot be started; the highest open tier is played instead. Highest = the newest open tier." })
+local AUTO_TIER = "Best I can clear"
+ab:AddDropdown("RaidTier", { Text = "Tier", Values = { "Highest", AUTO_TIER, "1 (open)", "2 (locked)", "3 (locked)", "4 (locked)", "5 (locked)", "6 (locked)", "7 (locked)", "8 (locked)", "9 (locked)", "10 (locked)" }, Default = 3,
+	Tooltip = "Clearing a tier opens the next one. Locked tiers cannot be started; the highest open tier is played instead. Highest = the newest open tier. Best I can clear = starts at the newest open tier, drops one tier after a defeat, and tries one higher after 2 wins in a row." })
+-- "Best I can clear" state lives in a file because the hub reloads in every new place: "<tier to play next> <wins in a row> <tier of the run in progress>"
+local autoFile = ROOT .. "/raid_auto_" .. LP.UserId .. ".txt"
+local function autoLoad()
+	local t, w, r = (isfile(autoFile) and readfile(autoFile) or ""):match("^(%d+) (%d+) (%d+)$")
+	return tonumber(t) or 0, tonumber(w) or 0, tonumber(r) or 0
+end
+local function autoSave(t, w, r) pcall(writefile, autoFile, ("%d %d %d"):format(t, w, r)) end
 local function raidTierNumber(opened)
 	local v = Options.RaidTier.Value
+	if v == AUTO_TIER then
+		local t = autoLoad()
+		return math.max(1, math.min(t > 0 and t or opened, opened))
+	end
 	local n = tonumber(v:match("^%d+"))
 	if v == "Highest" or not n then return opened end
 	if n > opened then log("INFO raid tier locked, playing", opened, "picked", n) return opened end
 	return n
+end
+-- after a result: the tier to play next. Win on the newest open tier -> the tier it opens; 2 wins in a row on a lower tier -> one higher; defeat -> one lower.
+local function autoAfterResult(won, opened)
+	local t, w, r = autoLoad()
+	if r < 1 then r = math.max(1, math.min(t > 0 and t or opened, opened)) end
+	local nextTier
+	if won then
+		w += 1
+		if r >= opened or w >= 2 then nextTier, w = r + 1, 0 else nextTier = r end
+	else
+		nextTier, w = math.max(1, r - 1), 0
+	end
+	autoSave(nextTier, w, r)
+	return nextTier, r
 end
 task.spawn(function()
 	local listed = 0
@@ -1048,10 +1102,10 @@ task.spawn(function()
 			local opened = g.openedTier()
 			if opened ~= listed then
 				listed = opened
-				local values, keep = { "Highest" }, Options.RaidTier.Value
+				local values, keep = { "Highest", AUTO_TIER }, Options.RaidTier.Value
 				for t = 1, math.max(10, opened + 1) do
 					values[#values + 1] = t <= opened and (t .. " (open)") or (t .. " (locked)")
-					if keep ~= "Highest" and tonumber(keep:match("^%d+")) == t then keep = values[#values] end -- the label changes when the tier opens
+					if keep ~= "Highest" and keep ~= AUTO_TIER and tonumber(keep:match("^%d+")) == t then keep = values[#values] end -- the label changes when the tier opens
 				end
 				Options.RaidTier:SetValues(values)
 				Options.RaidTier:SetValue(keep)
@@ -1198,12 +1252,21 @@ task.spawn(function()
 					raidsDone += 1
 					local stageText = ""
 					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
-					reportRun("Raid", (Options.RaidChoice.Value or "Raid") .. " (Tier " .. raidTierNumber(g.openedTier and g.openedTier() or 1) .. ")", stageText, lastOutcome == "victory" and true or (lastOutcome == "defeat" and false or nil))
+					local opened = g.openedTier and g.openedTier() or 1
+					local autoMode = Options.RaidTier.Value == AUTO_TIER
+					local playedTier = autoMode and select(3, autoLoad()) or raidTierNumber(opened)
+					if autoMode and playedTier < 1 then playedTier = raidTierNumber(opened) end
+					reportRun("Raid", (Options.RaidChoice.Value or "Raid") .. " (Tier " .. playedTier .. ")", stageText, lastOutcome == "victory" and true or (lastOutcome == "defeat" and false or nil))
+					local nextTier = playedTier
+					if autoMode and lastOutcome then
+						nextTier = autoAfterResult(lastOutcome == "victory", opened)
+						log("INFO raid auto tier: played", playedTier, lastOutcome, "-> next", nextTier)
+					end
 					lastOutcome = nil
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					task.wait(1) -- the small chest opens at once; the big one is left closed, so nothing else to wait for
-					if Options.RaidAfter.Value == "Retry" then
+					if Options.RaidAfter.Value == "Retry" and nextTier == playedTier then
 						g.N.MatchResults_SetVote:FireServer("retry", 1) -- what the results screen's Retry sends (recorded)
 					else
 						pressText("Return")
@@ -1235,7 +1298,9 @@ task.spawn(function()
 						root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 4))
 						task.wait(0.4)
 					end
-					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", raidTierNumber(g.openedTier and g.openedTier() or 1))
+					local startTier = raidTierNumber(g.openedTier and g.openedTier() or 1)
+					if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end -- remember which tier this run is
+					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", startTier)
 					task.wait(1.5)
 					Lobby.SetReady(true, 1) -- the second argument is the teleport-transition ticket (the recorded call sends 1)
 					task.wait(20)
@@ -1438,6 +1503,7 @@ local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
 qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
 Toggles.AutoQuest:OnChanged(function()
+	if not Toggles.AutoQuest.Value then questWant = nil end
 	if Toggles.AutoQuest.Value then
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
@@ -1446,7 +1512,7 @@ end)
 Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end end)
 local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
-local SUPPORTED_KILL = { kill = true, event = true }
+local SUPPORTED_KILL = { kill = true, event = true, collect = true, stat = true } -- stat (e.g. total kills) fills up by farming -- collect = the item drops from kills of obj.from (water_shinobi 30%, pity after 4), so it is farmed like a kill
 -- Accept was refused (res false) from another world on 2026-11-30 (pirate_captain / ninja_exile while standing in a different world) but worked from inside the giver's world,
 -- so go to the giver's world first. Overworld_Travel is the same call the boss farm uses.
 local function questGoWorld(g, world)
@@ -1461,10 +1527,134 @@ local function questGoWorld(g, world)
 	end
 	task.wait(1) -- the world's NPCs stream in
 end
+-- Equip objective (QuestObjectives.equip): met when the team holds a champion of obj.element (and shiny if obj.shiny), or when the quest already counted it once.
+-- Network.SetEquippedChampions:FireServer(listOfUids) sets the whole team (ClientInventoryService). We put the wanted champion in the last slot, wait for the
+-- objective to count, then send the original list back. Returns true/false, reason.
+local function questEquip(g, RS, Q, QL, qid, idx, obj)
+	if not (g.CD and g.N and g.N.SetEquippedChampions) then return false, "modules missing" end
+	local champs, orig = g.Data:get("Champions") or {}, g.Data:get("EquippedChampions") or {}
+	local pick
+	for uid, c in champs do
+		local okd, def = pcall(g.CD.get, c.id)
+		if okd and def and (obj.element == nil or def.element == obj.element) and (not obj.shiny or c.shiny) and not table.find(orig, uid) then
+			local t = table.clone(orig)
+			t[math.max(#t, 1)] = uid
+			if not (g.CR and g.CR.teamBlock(champs, t)) then pick = uid break end -- the game's own team rules
+		end
+	end
+	if not pick then return false, "no such champion owned" end
+	-- Checked live 2026-11-30: the server ignores a team change while the team is fighting; with Auto Farm off and RetreatUnits sent it took effect after ~7.5 s.
+	-- The objective is met by the team itself (it is not counted in QuestProgress), so the quest is claimed WHILE the swapped-in champion is equipped.
+	local wasFarm = Toggles.AutoFarm.Value
+	if wasFarm then Toggles.AutoFarm:SetValue(false) end
+	g.N.RetreatUnits:FireServer()
+	local team = table.clone(orig)
+	team[math.max(#team, 1)] = pick
+	local function equipped(list) local eq = g.Data:get("EquippedChampions") or {} return table.concat(eq, ",") == table.concat(list, ",") end
+	local swapped = false
+	for _ = 1, 16 do
+		g.N.SetEquippedChampions:FireServer(team)
+		task.wait(1.5)
+		if equipped(team) then swapped = true break end
+	end
+	local claimed, why = false, "the team change was refused for 24 s"
+	if swapped then
+		why = "claim refused"
+		for _ = 1, 20 do
+			task.wait(0.25)
+			local ctx = require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientQuestContext))
+			if QL.getQuestState(qid, ctx) == "claimable" then break end
+		end
+		local ok, res = pcall(g.N.ClaimQuest.InvokeServer, g.N.ClaimQuest, qid)
+		claimed = ok and res == true
+		if claimed then why = "claimed" end
+	end
+	for _ = 1, 20 do -- always put the original team back
+		g.N.SetEquippedChampions:FireServer(orig)
+		task.wait(1.5)
+		if equipped(orig) then break end
+	end
+	if not equipped(orig) then log("ERROR quest equip: the original team could not be restored") end
+	if wasFarm then Toggles.AutoFarm:SetValue(true) end
+	return claimed, why
+end
+-- Find objective: a Model tagged "QuestItem" with the item id in its attribute; its prompt calls Network.FindQuestItem:InvokeServer(questId) (tags/QuestItem.lua).
+-- We stand next to the item that is still missing for this quest, then send the same call. Returns true/false, reason.
+local function questFind(g, RS, Q, QL, qid, idx, obj)
+	local ATTR = require(RS.Config.QuestItems).ID_ATTRIBUTE or "QuestItemId" -- checked live: the tagged models carry QuestItemId = "SnakeSeal" / "OldPact"
+	local ctxm = require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientQuestContext))
+	local ids = obj.questItemIds or { obj.questItemId }
+	local target
+	for _, m in game:GetService("CollectionService"):GetTagged("QuestItem") do
+		local id = m:GetAttribute(ATTR)
+		if id and table.find(ids, id) and not QL.spotFound(qid, id, ctxm) then target = m break end
+	end
+	if not target then return false, "no item for this quest in the loaded world" end
+	local pos = target:GetPivot().Position
+	local root = hrp()
+	if not root then return false, "no character" end
+	raidBusy = true -- the farm pulls the character to enemies; keep it still while we stand at the item (the server said "Get closer" when it did)
+	task.delay(8, function() raidBusy = false end) -- safety: never leave the farm paused
+	-- a single script teleport lands far short (78 studs away was measured 2026-11-30; the prompt reaches 8), so move in hops like the raid pad does
+	for _ = 1, 20 do
+		local d = pos - root.Position
+		if d.Magnitude <= 5 then break end
+		root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 3))
+		task.wait(0.4)
+		root = hrp() or root
+	end
+	task.wait(0.5) -- the prompt needs a moment to see us
+	local ok, res, reason = pcall(g.N.FindQuestItem.InvokeServer, g.N.FindQuestItem, qid)
+	raidBusy = false
+	task.wait(0.5)
+	local found = ok and res ~= false and res ~= nil
+	-- checked live 2026-11-30: the server answers false + { template = "Clear the {enemies} first" } while the item's guards are alive
+	local guarded = ok and res == false and type(reason) == "table" and tostring(reason.template):find("^Clear") ~= nil
+	return found, ("FindQuestItem -> " .. tostring(ok) .. " " .. tostring(res) .. " " .. (type(reason) == "table" and tostring(reason.template) or tostring(reason))), guarded and pos or nil
+end
+local questGuards, questGuardsSince = {}, {} -- questId -> position of the quest item whose guards are being cleared / when that started
+local questCurrent -- the quest being handled; if its handler errors it is skipped for 10 min so the quests behind it still run
+-- Mission objective (UNVERIFIED live when written): the game's Go button warps to the giver (HubWarp.npc), then Lobby.OpenMission(missionId) = Lobby_SetChosenMission,
+-- and the run starts with Lobby.SetReady(true, 1) like a raid. The mission is a fight in the instance place; winning it once meets the objective. The hub reloads in the
+-- instance, so which mission is running is kept in a file; there Auto Farm fights, and on the result the chest is opened and "lobby" (Return) is voted.
+local questMissionFile = ROOT .. "/quest_mission_" .. LP.UserId .. ".txt"
+local function questMissionStart(g, RS, Q, QL, qid, obj, ctx)
+	local Lobby = require(RS.Client.services.ClientLobbyService)
+	if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return false, "already in a room" end
+	local m = require(RS.Config.Missions).get(obj.missionId)
+	if not (m and QL.holdsMission(m.id, ctx)) then return false, "mission not offered yet" end
+	questGoWorld(g, m.worldId)
+	local npcId = Q.giverOf(qid)
+	local wok, werr = xpcall(require(RS.Client.services.ClientHubWarpService).Warp, debug.traceback, require(RS.Shared.HubWarp).npc(npcId), function() end)
+	if not wok then log("ERROR quest mission warp", werr) end
+	task.wait(6)
+	pcall(writefile, questMissionFile, obj.missionId .. " " .. os.time())
+	Lobby.OpenMission(obj.missionId)
+	task.wait(1.5)
+	Lobby.SetReady(true, 1)
+	task.wait(15) -- the teleport into the fight
+	return true, "started " .. obj.missionId
+end
+local function questInstanceStep()
+	local id, t = (isfile(questMissionFile) and readfile(questMissionFile) or ""):match("^(%S+) (%d+)$")
+	if not id or os.time() - tonumber(t) > 1800 then return end
+	if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+	if not lastOutcome then return end
+	local outcome = lastOutcome
+	lastOutcome = nil
+	log("INFO quest mission result", id, outcome)
+	local g = bind()
+	task.wait(2)
+	pcall(claimChests, g)
+	pcall(writefile, questMissionFile, "")
+	g.N.MatchResults_SetVote:FireServer("lobby", 1)
+end
 local function questStep()
+	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
 	local g = bind()
 	if not (g.N and g.Data) then return end
+	questWant = nil -- set again below when the quest in hand needs a particular enemy
 	local RS = game:GetService("ReplicatedStorage")
 	local Q, QL = require(RS.Config.Quests), require(RS.Shared.QuestLogic)
 	local ctx = require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientQuestContext))
@@ -1488,6 +1678,7 @@ local function questStep()
 		for _, line in Q.worldLines(w) do
 			if not line.postWorld then
 				local qid = line.quests[(claimed[line.id] or 0) + 1]
+				questCurrent = qid
 				if qid and (questSkip[qid] or 0) < now then
 					local state = QL.getQuestState(qid, ctx)
 					if state == "claimable" then
@@ -1513,9 +1704,77 @@ local function questStep()
 						end
 					elseif state == "in_progress" then
 						local quest = Q.getQuest(qid)
-						local _, obj = QL.nextObjective(quest, QL.evaluateQuest(quest, ctx, ctx.questProgress[qid]))
+						local objIdx, obj = QL.nextObjective(quest, QL.evaluateQuest(quest, ctx, ctx.questProgress[qid]))
 						if obj and obj.kind == "boss" then
 							-- handled below, after the quests that can run now
+						elseif obj and obj.kind == "mission" then
+							local okp, ok, why = pcall(questMissionStart, g, RS, Q, QL, qid, obj, ctx) -- an error here must not block the quests behind this one
+							if not okp then log("ERROR quest mission", qid, tostring(ok)) ok, why = false, "error" end
+							log("INFO quest mission", qid, tostring(obj.missionId), tostring(ok), tostring(why))
+							if not ok then questSkip[qid] = now + 600 end
+							setBit("raid", "Quest: mission " .. tostring(obj.missionId))
+							return
+						elseif obj and obj.kind == "repair" then
+							-- UNVERIFIED live (no open quest needed it): Repairs.get(id) = { price, place = { worldId } }, paid in gold (Repairs.currencyOf), RepairObject:InvokeServer(id)
+							local Repairs = require(RS.Config.Repairs)
+							local def = Repairs.get(obj.repairId)
+							local gold = (g.Data:get("Items") or {}).gold or 0
+							if not def or Repairs.currencyOf(def) ~= "gold" then
+								questSkip[qid] = now + 600
+								log("INFO quest repair needs something other than gold, skipping", qid, obj.repairId)
+							elseif gold >= (def.price or 0) then
+								questGoWorld(g, def.place and def.place.worldId or w)
+								local ok, res = pcall(g.N.RepairObject.InvokeServer, g.N.RepairObject, obj.repairId)
+								log("INFO quest repair", obj.repairId, tostring(def.price), tostring(ok), tostring(res))
+								if not (ok and res) then questSkip[qid] = now + 300 end
+								setBit("raid", "Quest: repaired " .. obj.repairId)
+								return
+							else
+								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								setBit("raid", ("Quest: farming gold for %s (%s / %s)"):format(obj.repairId, commas(gold), commas(def.price or 0)))
+								return
+							end
+						elseif obj and obj.kind == "meet" then
+							-- UNVERIFIED live: the game's talk calls Network.MeetNpc:FireServer(npcId) (ClientNpcService)
+							questGoWorld(g, require(RS.Shared.NpcPhase).worldOf(obj.npcId, ctx) or w)
+							g.N.MeetNpc:FireServer(obj.npcId)
+							log("INFO quest meet", qid, obj.npcId)
+							questSkip[qid] = now + 30
+							setBit("raid", "Quest: meeting " .. tostring(obj.npcId))
+							return
+						elseif obj and obj.kind == "find" then
+							local where = Q.worldOf(qid) or w
+							questGoWorld(g, where)
+							if questGuards[qid] then
+								-- the item's guards are being fought: stay with the farm, aimed at the packs around the item, until none is left, then try the pickup again
+								questWant = { near = questGuards[qid], radius = 90 }
+								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								if questWantMatched and now - (questGuardsSince[qid] or now) < 300 then
+									setBit("raid", "Quest: clearing the guards of " .. qid)
+									return
+								end
+							end
+							local ok, why, guardPos = questFind(g, RS, Q, QL, qid, objIdx, obj)
+							log("INFO quest find", qid, tostring(ok), tostring(why))
+							if guardPos then
+								if not questGuards[qid] then questGuardsSince[qid] = now end
+								questGuards[qid] = guardPos
+								questWant = { near = guardPos, radius = 90 }
+								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								setBit("raid", "Quest: clearing the guards of " .. qid)
+								return
+							end
+							questGuards[qid] = nil
+							if not ok then questSkip[qid] = now + 300 end
+							setBit("raid", "Quest: find step " .. qid)
+							return
+						elseif obj and obj.kind == "equip" then
+							-- "Equip a Fire champion": the team is swapped for a moment, the quest counts it once, then the original team is put back (teams stay as the owner set them)
+							local ok, why = questEquip(g, RS, Q, QL, qid, objIdx, obj)
+							log("INFO quest equip", qid, tostring(obj.element), tostring(ok), tostring(why))
+							if not ok then questSkip[qid] = now + 600 end
+							setBit("raid", "Quest: equip step " .. qid)
+							return
 						elseif obj and SUPPORTED_KILL[obj.kind] then
 							local sum = 0
 							for _, n in (ctx.questProgress[qid] or {}).counts or {} do sum += n end
@@ -1526,6 +1785,9 @@ local function questStep()
 								questSkip[qid], questWatch[qid] = now + 1800, nil
 								return
 							end
+							local want = (obj.kind == "kill" and (obj.enemyId and { enemyId = obj.enemyId } or (obj.enemyElement and { element = obj.enemyElement })))
+								or (obj.kind == "collect" and obj.from and { enemyId = obj.from }) or nil
+							questWant = want or nil
 							local where = obj.enemyWorld or Q.worldOf(qid) or w
 							local attr = require(RS.Config.OverworldMode).CurrentWorldAttribute
 							if LP:GetAttribute(attr) ~= where then
@@ -1597,8 +1859,13 @@ task.spawn(function()
 	waitReady()
 	while alive do
 		if Toggles.AutoQuest.Value then
+			questCurrent = nil
 			local ok, err = xpcall(questStep, debug.traceback)
-			if not ok then log("ERROR quest", err) task.wait(5) end
+			if not ok then
+				log("ERROR quest", questCurrent, err)
+				if questCurrent then questSkip[questCurrent] = os.clock() + 600 end
+				task.wait(2)
+			end
 		end
 		task.wait(3)
 	end
