@@ -875,6 +875,7 @@ local function short(n) -- 19.0M style for big numbers
 	return commas(n)
 end
 local runDrops, lastOutcome, runStart = {}, nil, nil -- AwardDrops since the last report, newest outcome banner, stats at the start of the run
+local resultsOver = false -- MatchResults_Snapshot says the run is decided; arrives ~0.1 s before the Return button shows (probe 2026-11-30), long before the banner ends
 local function snapshot()
 	local g = bind()
 	local st = g.Data and g.Data:get("Stats") or {}
@@ -895,6 +896,11 @@ task.spawn(function()
 	end
 	local outcome = g.N and g.N.MatchResults_OutcomeBanner
 	if outcome then outcome.OnClientEvent:Connect(function(kind) lastOutcome = tostring(kind) end) end
+	local snap = g.N and g.N.MatchResults_Snapshot
+	if snap then snap.OnClientEvent:Connect(function(s)
+		resultsOver = type(s) == "table" and s.status ~= nil and s.status ~= "ongoing"
+		if resultsOver and not lastOutcome then lastOutcome = tostring(s.status) end
+	end) end
 end)
 -- the executor's request() double-encodes non-ASCII bodies (found 2026-11-30: "·" arrived as "Â·"), so every such character is sent as a \uXXXX escape
 local function asciiJson(json)
@@ -1273,9 +1279,11 @@ task.spawn(function()
 				if not g.N then return end
 				if game.PlaceId == RAID_PLACE then
 					if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
-					local over = false
-					for _, d in LP.PlayerGui:GetDescendants() do
-						if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
+					local over = resultsOver -- the server's verdict; the on-screen Return button is only a fallback
+					if not over then
+						for _, d in LP.PlayerGui:GetDescendants() do
+							if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
+						end
 					end
 					if not over and lastOutcome then
 						-- the fight is over but the results screen (VICTORY/DEFEAT, Return/Retry/Next, stats) has not finished its own open animation yet. CORRECTION
@@ -1295,8 +1303,14 @@ task.spawn(function()
 					if not over then overSeen = false return end
 					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
 					overSeen = true
-					-- the Return button is there: raid over (won or lost) -> chest, count, leave
-					claimChests(g)
+					-- raid over (won or lost) -> chest, count, leave. The run chest does not exist yet when the verdict arrives (live 2026-11-30: 0 chests at the banner,
+					-- spawned ~4 s later, and a vote sent before it skipped it), so claim the moment it appears, then leave at once.
+					local chestDeadline = os.clock() + 12
+					repeat
+						if claimChests(g) > 0 then break end
+						task.wait(0.1)
+					until os.clock() > chestDeadline
+					if os.clock() > chestDeadline then log("ERROR raid: no chest appeared within 12 s of the verdict") end
 					raidsDone += 1
 					local stageText = ""
 					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
@@ -1313,16 +1327,20 @@ task.spawn(function()
 					lastOutcome = nil
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
-					task.wait(1) -- the small chest opens at once; the big one is left closed, so nothing else to wait for
+					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
 					if Options.RaidAfter.Value == "Retry" and nextTier == playedTier then
 						g.N.MatchResults_SetVote:FireServer("retry", 1) -- what the results screen's Retry sends (recorded)
 					else
-						pressText("Return")
+						g.N.MatchResults_SetVote:FireServer("lobby", 1) -- what Return sends (same call as the boss and quest paths)
 					end
-					task.wait(2) -- overSeen keeps this results screen from being handled twice
+					log("INFO raid over handled", "chest + vote sent")
+					task.wait(1) -- overSeen keeps this results screen from being handled twice
 				elseif game.PlaceId == OVERWORLD_PLACE then
 					local Lobby = require(RS.Client.services.ClientLobbyService)
-					if require(RS.Packages.Fusion).peek(Lobby.CurrentLobby) ~= nil then return end -- already in a room
+					local room = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
+					-- a room we are ready in is about to teleport; an unready one (seen 2026-11-30: curse_city tier 3, state "selecting", stuck 10 min) needs the start sent again
+					if room ~= nil and table.find(room.readyUserIds or {}, LP.UserId) then return end
+					if room ~= nil then log("INFO raid room is not ready, starting it", tostring(room.state)) end
 					raidBusy = true
 					setBit("raid", "Raid: starting")
 					-- Champion City streams out when we are in another world (found 2026-11-30: RaidTrigger missing in Land of Ninjas), so warp first, then wait for it
@@ -1357,7 +1375,7 @@ task.spawn(function()
 			raidBusy = false
 			if not ok then log("ERROR raid", err) task.wait(3) end
 		end
-		task.wait(game.PlaceId == RAID_PLACE and 1 or 5) -- inside a raid: notice the results screen at once
+		task.wait(game.PlaceId == RAID_PLACE and 0.25 or 5) -- inside a raid: notice the verdict at once
 	end
 end)
 
