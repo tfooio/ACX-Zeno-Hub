@@ -435,7 +435,8 @@ local function farmStep()
 	for i, v in g.world:query(g.C.Player) do if v == LP then me = i break end end
 	if not me then return end
 	local up, down = teamState(g, me)
-	if down > 0 and down >= up then -- most of the team is down: call them back and let them recover instead of feeding them to the next pack
+	-- Overworld only: in a raid/boss/stage instance fallen units do not come back, so retreating there froze the last unit alive (Killua, 2026-12-01).
+	if game.PlaceId == OVERWORLD_PLACE and down > 0 and down >= up then -- most of the team is down: call them back and let them recover instead of feeding them to the next pack
 		g.N.RetreatUnits:FireServer()
 		setStatus(("Auto Farm: recovering (%d up, %d down)"):format(up, down))
 		return
