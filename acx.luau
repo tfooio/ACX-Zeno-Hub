@@ -508,41 +508,6 @@ task.spawn(function()
 	end
 end)
 
--- Auto Collect (owner 2026-11-30): the game claims a drop only when the player stands within ~15-20 studs (DropPhysics, Network.ClaimDrop(dropId), one claim per drop group)
--- and an unclaimed drop expires after ~60 s (DropInfo.expiresAt) - live: 27 gold drops lay out of reach while the team farmed. This claims every landed drop at once.
-do
-	main:AddToggle("AutoCollect", { Text = "Auto Collect Drops", Default = true, Tooltip = "Claims every coin, gem and item drop as soon as it lands, wherever it is, so nothing expires on the ground." })
-	local claimed, count, lastLog = {}, 0, os.clock()
-	task.spawn(function()
-		waitReady()
-		while alive do
-			if Toggles.AutoCollect.Value then
-				local ok, err = xpcall(function()
-					local g = bind()
-					if not (g.world and g.C and g.N) then return end
-					local now = os.clock()
-					for _, _, _, info in g.world:query(g.C.Position, g.C.DropModel, g.C.DropInfo):with(g.C.Drop) do -- entity, Position, DropModel, DropInfo
-						local grp = info.group
-						if info.state ~= "collected" and info.id and not claimed[info.id] and not (grp and grp.claimed) and now >= (info.pickupAt or 0) then
-							claimed[info.id] = now
-							if grp then grp.claimed = true end
-							g.N.ClaimDrop:FireServer(info.id)
-							count += 1
-						end
-					end
-					for id, t in claimed do if now - t > 120 then claimed[id] = nil end end
-					if count > 0 and now - lastLog > 60 then
-						log("INFO auto collect: claimed", count, "drops in the last minute")
-						count, lastLog = 0, now
-					end
-				end, debug.traceback)
-				if not ok then log("ERROR auto collect", err) task.wait(3) end
-			end
-			task.wait(0.5)
-		end
-	end)
-end
-
 -- Abilities have their own loop (owner 2026-11-30): they fire whether or not Auto Farm is on.
 task.spawn(function()
 	waitReady()
@@ -1724,6 +1689,154 @@ task.spawn(function()
 		if Toggles.SmartFarm.Value and game.PlaceId == OVERWORLD_PLACE and os.clock() >= smartBlockedUntil then
 			local ok, err = xpcall(smartStep, debug.traceback)
 			if not ok then log("ERROR smart farm", err) task.wait(10) end
+		end
+		task.wait(5)
+	end
+end)
+
+-- ===== AUTO DAILIES =====
+-- The game picks three dailies a day (slots play / clear / grow). Today's are the lines QuestViewBuilder.buildLineSummary returns with .daily; headline.state is
+-- "in_progress" until the goal is met, then "claimable" (ClaimQuest) and "claimed". Each daily has a driver: an existing automation that already does the job.
+-- Never two at once (owner rule, 2026-11-30): a task BORROWS the automations - it records which of them are on, turns them all off, turns on only its driver,
+-- and puts the recorded ones back when it ends. If the user flips one of them meanwhile, Auto Dailies stops and switches itself off instead of fighting.
+local dq = Tabs.Quests:AddLeftGroupbox("Auto Dailies", "calendar-check")
+dq:AddToggle("AutoDailies", { Text = "Auto Dailies", Default = false, Tooltip = "Does today's three daily quests one at a time and claims them (about 5,400 gems a day). It borrows the other automations for each task and puts them back after; if you switch one on or off yourself while it works, it stops." })
+dq:AddToggle("DailySummon", { Text = "Do the summon daily (spends gems)", Default = false, Tooltip = "That daily needs 10 pulls (about 500 gems) on the banner chosen on the Summon tab and pays 1,800 gems. Off: it is skipped." })
+local MANAGED = { "SmartFarm", "AutoFarm", "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest", "AutoFeed" }
+local DD = { active = false, changing = false, abort = false, skip = {}, nextCheck = 0, mods = nil }
+for _, n in MANAGED do
+	Toggles[n]:OnChanged(function() if DD.active and not DD.changing then DD.abort = true end end)
+end
+local DAILY_SLOTS = { "play", "clear", "grow" }
+local function dailyList() -- today's dailies in slot order: { id, qid, state }
+	local RS = game:GetService("ReplicatedStorage")
+	local m = DD.mods
+	if not m then
+		m = { CQ = require(RS.Client.services.ClientQuestService), Fusion = require(RS.Packages.Fusion), Quests = require(RS.Config.Quests), QVB = require(RS.Client.ui.quests.QuestViewBuilder) }
+		DD.mods = m
+	end
+	local ctx, by = m.Fusion.peek(m.CQ.QuestContext), {}
+	for _, line in m.Quests.getAllLines() do
+		local ok, s = pcall(m.QVB.buildLineSummary, line, ctx)
+		if ok and s and s.daily and s.headline then by[m.Quests.dailySlotOf(s.id) or ""] = { id = s.id, qid = s.headline.id, state = s.headline.state } end
+	end
+	local out = {}
+	for _, slot in DAILY_SLOTS do if by[slot] then out[#out + 1] = by[slot] end end
+	return out
+end
+local function dailyDriver(id) -- what does the job; observe = already running farm counts, nothing is borrowed
+	if id == "daily_defeat" then return { observe = true, on = { "SmartFarm" }, seconds = 600 } end
+	if id == "daily_camp_sweep" then return { on = { "AutoFarm" }, world = "alien", want = { enemyId = "alien_warrior" }, seconds = 480 } end
+	local bossWorld = id:match("^daily_rematch_(.+)$")
+	if bossWorld then return { on = { "AutoBoss" }, boss = bossWorld, seconds = 600 } end
+	if id == "daily_weekly_challenge" then return { on = { "AutoRaid" }, seconds = 900 } end
+	if id == "daily_level_up" then return { on = { "AutoFeed" }, seconds = 90 } end
+	if id == "daily_summon" then return { summon = true } end
+	return nil
+end
+local function setToggles(list, value)
+	for _, n in list do if Toggles[n].Value ~= value then Toggles[n]:SetValue(value) end end
+end
+local dailyFile = ROOT .. "/dailies_" .. LP.UserId .. ".json" -- the borrowed state; the hub reloads on every place change, so it has to survive a reload
+local function dailyWatch(g, id, drv, snap, bossWas, t0) -- waits for the daily to finish, then gives the automations back
+	DD.active, DD.abort = true, false
+	local result = "timeout"
+	while os.clock() - t0 < drv.seconds and Toggles.AutoDailies.Value and alive do
+		if DD.abort then result = "aborted" break end
+		local st
+		for _, d in dailyList() do if d.id == id then st = d.state end end
+		if st ~= "in_progress" then result = st or "gone" break end
+		task.wait(3)
+	end
+	DD.changing = true
+	questWant = nil
+	if result == "aborted" or not Toggles.AutoDailies.Value then
+		setToggles(drv.on, false) -- the user took over: leave their choice alone, just stop what we started
+		if result == "aborted" then Toggles.AutoDailies:SetValue(false) end
+	else
+		setToggles(MANAGED, false)
+		Options.BossWorld:SetValue(bossWas)
+		for n, was in snap do if was then Toggles[n]:SetValue(true) end end
+	end
+	task.wait(0.5)
+	DD.changing, DD.active = false, false
+	pcall(delfile, dailyFile)
+	if result == "timeout" then DD.skip[id] = os.clock() + 1800 end
+	log("INFO daily end", id, result)
+	DD.nextCheck = os.clock() + 10
+end
+local function dailyStep(g)
+	local list = dailyList()
+	local pending
+	for _, d in list do
+		if d.state == "claimable" then pcall(g.N.ClaimQuest.InvokeServer, g.N.ClaimQuest, d.qid) log("INFO daily claimed", d.id) end
+		if not pending and d.state == "in_progress" and not (DD.skip[d.id] and os.clock() < DD.skip[d.id]) then pending = d end
+	end
+	if not pending then
+		local all = #list > 0
+		for _, d in list do if d.state ~= "claimed" and d.state ~= "claimable" then all = false end end
+		if all then pcall(g.N.ClaimDailyBonus.InvokeServer, g.N.ClaimDailyBonus) end
+		DD.nextCheck = os.clock() + 120
+		return
+	end
+	local drv = dailyDriver(pending.id)
+	if not drv then DD.skip[pending.id] = os.clock() + 3600 log("INFO daily skipped (no driver)", pending.id) return end
+	local function state() -- current state of this daily
+		for _, d in dailyList() do if d.id == pending.id then return d.state end end
+	end
+	if drv.summon then
+		local gems = (g.Data:get("Items") or {}).gems or 0
+		if not Toggles.DailySummon.Value or gems < 700 then DD.skip[pending.id] = os.clock() + 1800 log("INFO daily summon skipped", "toggle", tostring(Toggles.DailySummon.Value), "gems", gems) return end
+		local ok, res = pcall(g.N.PullFromBanner.InvokeServer, g.N.PullFromBanner, Options.SummonBanner.Value, 10)
+		log("INFO daily summon", tostring(ok), typeof(res))
+		DD.skip[pending.id] = os.clock() + 600 -- the counter updates a moment later; do not pull twice
+		return
+	end
+	if drv.observe and (Toggles.SmartFarm.Value or Toggles.AutoFarm.Value or Toggles.AutoQuest.Value or Toggles.AutoSideQuest.Value) then
+		return -- a farm is already running in the overworld: its kills count, nothing to borrow
+	end
+	-- take over
+	local snap, bossWas = {}, Options.BossWorld.Value
+	for _, n in MANAGED do snap[n] = Toggles[n].Value end
+	if (snap.AutoRaid and raidBusy) or require(game:GetService("ReplicatedStorage").Packages.Fusion).peek(require(game:GetService("ReplicatedStorage").Client.services.ClientLobbyService).CurrentLobby) ~= nil then return end -- a raid is being started: wait for it
+	log("INFO daily start", pending.id)
+	DD.active, DD.abort, DD.changing = true, false, true
+	setToggles(MANAGED, false)
+	questWant = drv.want
+	if drv.boss then Options.BossWorld:SetValue(drv.boss) end
+	task.wait(0.5)
+	if drv.world then pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, drv.world) task.wait(4) end
+	setToggles(drv.on, true)
+	task.wait(0.5)
+	DD.changing = false
+	pcall(writefile, dailyFile, game:GetService("HttpService"):JSONEncode({ id = pending.id, snap = snap, bossWas = bossWas, at = os.time() }))
+	dailyWatch(g, pending.id, drv, snap, bossWas, os.clock())
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.AutoDailies.Value and game.PlaceId == OVERWORLD_PLACE and not DD.active and os.clock() >= DD.nextCheck then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not (g.N and g.Data) then return end
+				local okf, saved = pcall(function() return isfile(dailyFile) and game:GetService("HttpService"):JSONDecode(readfile(dailyFile)) end)
+				if okf and type(saved) == "table" and saved.id then -- a task was running when the place changed: carry on and restore afterwards
+					local drv = dailyDriver(saved.id)
+					if drv and os.time() - (saved.at or 0) < drv.seconds + 60 then
+						log("INFO daily resume", saved.id)
+						DD.changing = false
+						dailyWatch(g, saved.id, drv, saved.snap or {}, saved.bossWas or Options.BossWorld.Value, os.clock() - (os.time() - saved.at))
+						return
+					end
+					pcall(delfile, dailyFile)
+				end
+				dailyStep(g)
+			end, debug.traceback)
+			if not ok then
+				log("ERROR dailies", err)
+				if DD.active then DD.changing, DD.active = false, false questWant = nil end
+				DD.nextCheck = os.clock() + 60
+			end
 		end
 		task.wait(5)
 	end
