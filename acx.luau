@@ -367,7 +367,7 @@ local function bestSpot(list, target, from, reach)
 end
 
 -- the pack position that has the most packs within reach of itself, over every pack (ties: closest to us); returns pos, count
-local FS = { on = false } -- Smart Farm state and helpers in one local (the main chunk is at Luau's 200-locals limit)
+local FS = {} -- Smart Farm helpers in one local (the main chunk is at Luau's 200-locals limit)
 function FS.bestSpot(list, from, reach)
 	local best, bestN, bestD
 	for _, c in list do
@@ -397,8 +397,14 @@ local function teamState(g, me)
 end
 
 local curPack -- the pack the team is currently ordered to attack
--- FS.on: Smart Farm is on: it fights the packs with the least HP first, whatever the Target Priority box says (Nearest locked onto a 100k-HP pack for 47 s)
-function FS.priority() return FS.on and "Lowest HP" or Options.Priority.Value end
+-- Smart Farm on (read from the toggle each time, never cached: settings applied at load do not run OnChanged, so a cached flag stayed false after every place change): it fights the packs with the least HP first, whatever the Target Priority box says (Nearest locked onto a 100k-HP pack for 47 s)
+function FS.priority() return Toggles.SmartFarm and Toggles.SmartFarm.Value and "Lowest HP" or Options.Priority.Value end
+-- The farm runs when Auto Farm OR Smart Farm is on, or while a feature says it needs it (FS.need, valid 15 s), unless something paused it (FS.pause).
+-- Features never flip the Auto Farm toggle any more: that wrote "on" into the saved settings and made them depend on it (owner 2026-11-30).
+FS.needUntil, FS.pausedUntil = 0, 0
+function FS.need() FS.needUntil = os.clock() + 15 end
+function FS.pause(seconds) FS.pausedUntil = os.clock() + (seconds or 120) end -- a timeout, so an error in the paused action cannot freeze the farm
+function FS.wanted() return os.clock() >= FS.pausedUntil and (Toggles.AutoFarm.Value or (Toggles.SmartFarm and Toggles.SmartFarm.Value) or os.clock() < FS.needUntil) end
 -- Auto Quest sets this to { enemyId = "water_kunoichi" } or { element = "Fire" }: packs with a matching enemy are fought first (the rest only when none is around).
 -- An enemy's id is its CharacterModel's name and its element comes from CharacterDefs (checked live 2026-11-30: fire_jonin = Fire, snake_ninja = Nature).
 local questWant
@@ -500,7 +506,7 @@ end
 
 task.spawn(function()
 	while alive do
-		if Toggles.AutoFarm.Value or FS.on then -- Smart Farm farms by itself, Auto Farm does not need to be on
+		if FS.wanted() then -- any feature that needs the farm, Smart Farm or Auto Farm
 			local ok, err = xpcall(farmStep, debug.traceback)
 			if not ok then log("ERROR farm", err) task.wait(3) end
 		end
@@ -1239,7 +1245,7 @@ task.spawn(function()
 				local g = bind()
 				if not g.N then return end
 				if game.PlaceId == RAID_PLACE then
-					if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+					FS.need()
 					local over = resultsOver -- the server's verdict; the on-screen Return button is only a fallback
 					if not over then
 						for _, d in LP.PlayerGui:GetDescendants() do
@@ -1462,7 +1468,7 @@ local function bossStep()
 	if not (g.N and g.world and g.C and g.TU) then return end
 	local world = Options.BossWorld.Value
 	if game.PlaceId == RAID_PLACE then
-		if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+		FS.need()
 		if not bossOutcome then return end
 		local o = bossOutcome
 		bossOutcome = nil
@@ -1601,8 +1607,7 @@ local function smartCurrentWorld()
 	return best
 end
 Toggles.SmartFarm:OnChanged(function()
-	FS.on = Toggles.SmartFarm.Value
-	if FS.on then
+	if Toggles.SmartFarm.Value then
 		for _, n in { "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest" } do
 			if Toggles[n] and Toggles[n].Value then Toggles[n]:SetValue(false) end
 		end
@@ -1726,7 +1731,7 @@ local function dailyList() -- today's dailies in slot order: { id, qid, state }
 end
 local function dailyDriver(id) -- what does the job; observe = already running farm counts, nothing is borrowed
 	if id == "daily_defeat" then return { observe = true, on = { "SmartFarm" }, seconds = 600 } end
-	if id == "daily_camp_sweep" then return { on = { "AutoFarm" }, world = "alien", want = { enemyId = "alien_warrior" }, seconds = 480 } end
+	if id == "daily_camp_sweep" then return { on = {}, farm = true, world = "alien", want = { enemyId = "alien_warrior" }, seconds = 480 } end
 	local bossWorld = id:match("^daily_rematch_(.+)$")
 	if bossWorld then return { on = { "AutoBoss" }, boss = bossWorld, seconds = 600 } end
 	if id == "daily_weekly_challenge" then return { on = { "AutoRaid" }, seconds = 900 } end
@@ -1743,6 +1748,7 @@ local function dailyWatch(g, id, drv, snap, bossWas, t0) -- waits for the daily 
 	local result = "timeout"
 	while os.clock() - t0 < drv.seconds and Toggles.AutoDailies.Value and alive do
 		if DD.abort then result = "aborted" break end
+		if drv.farm then FS.need() end
 		local st
 		for _, d in dailyList() do if d.id == id then st = d.state end end
 		if st ~= "in_progress" then result = st or "gone" break end
@@ -1878,8 +1884,7 @@ local function questEquip(g, RS, Q, QL, qid, idx, obj)
 	if not pick then return false, "no such champion owned" end
 	-- Checked live 2026-11-30: the server ignores a team change while the team is fighting; with Auto Farm off and RetreatUnits sent it took effect after ~7.5 s.
 	-- The objective is met by the team itself (it is not counted in QuestProgress), so the quest is claimed WHILE the swapped-in champion is equipped.
-	local wasFarm = Toggles.AutoFarm.Value
-	if wasFarm then Toggles.AutoFarm:SetValue(false) end
+	FS.pause() -- the farm must not move us during this
 	g.N.RetreatUnits:FireServer()
 	local team = table.clone(orig)
 	team[math.max(#team, 1)] = pick
@@ -1908,7 +1913,7 @@ local function questEquip(g, RS, Q, QL, qid, idx, obj)
 		if equipped(orig) then break end
 	end
 	if not equipped(orig) then log("ERROR quest equip: the original team could not be restored") end
-	if wasFarm then Toggles.AutoFarm:SetValue(true) end
+	FS.pausedUntil = 0
 	return claimed, why
 end
 -- Find objective: a Model tagged "QuestItem" with the item id in its attribute; its prompt calls Network.FindQuestItem:InvokeServer(questId) (tags/QuestItem.lua).
@@ -1928,8 +1933,7 @@ local function questFind(g, RS, Q, QL, qid, idx, obj)
 	if not root then return false, "no character" end
 	-- the farm pulls the character to enemies, so it is switched off while we stand at the item ("Get closer to pick it up" came back when it was on; with it off
 	-- the pickup worked 2 studs from the item, 2026-11-30). A single script teleport lands far short, so move in hops like the raid pad does.
-	local wasFarm = Toggles.AutoFarm.Value
-	if wasFarm then Toggles.AutoFarm:SetValue(false) end
+	FS.pause() -- the farm must not move us during this
 	local ok, res, reason
 	for _ = 1, 3 do
 		for _ = 1, 30 do
@@ -1943,7 +1947,7 @@ local function questFind(g, RS, Q, QL, qid, idx, obj)
 		ok, res, reason = pcall(g.N.FindQuestItem.InvokeServer, g.N.FindQuestItem, qid)
 		if not (ok and res == false and type(reason) == "table" and tostring(reason.template):find("closer")) then break end
 	end
-	if wasFarm then Toggles.AutoFarm:SetValue(true) end
+	FS.pausedUntil = 0
 	task.wait(0.5)
 	local found = ok and res ~= false and res ~= nil
 	-- checked live 2026-11-30: the server answers false + { template = "Clear the {enemies} first" } while the item's guards are alive
@@ -2004,7 +2008,7 @@ end
 local function questInstanceStep()
 	local id, t = (isfile(questMissionFile) and readfile(questMissionFile) or ""):match("^(%S+) (%d+)$")
 	if not id or os.time() - tonumber(t) > 1800 then return end
-	if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+	FS.need()
 	if not lastOutcome then return end
 	local outcome = lastOutcome
 	lastOutcome = nil
@@ -2118,7 +2122,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 								setBit("raid", "Quest: repaired " .. obj.repairId)
 								return
 							else
-								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								FS.need()
 								setBit("raid", ("Quest: farming gold for %s (%s / %s)"):format(obj.repairId, commas(gold), commas(def.price or 0)))
 								return
 							end
@@ -2136,7 +2140,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 							if questGuards[qid] then
 								-- the item's guards are being fought: stay with the farm, aimed at the packs around the item, until none is left, then try the pickup again
 								questWant = { near = questGuards[qid], radius = 90 }
-								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								FS.need()
 								if questWantMatched and now - (questGuardsSince[qid] or now) < 300 then
 									setBit("raid", "Quest: clearing the guards of " .. qid)
 									return
@@ -2148,7 +2152,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 								if not questGuards[qid] then questGuardsSince[qid] = now end
 								questGuards[qid] = guardPos
 								questWant = { near = guardPos, radius = 90 }
-								if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+								FS.need()
 								setBit("raid", "Quest: clearing the guards of " .. qid)
 								return
 							end
@@ -2193,7 +2197,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 								if not ok then log("ERROR quest travel", where, err) end
 								task.wait(5)
 							end
-							if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+							FS.need()
 							setBit("raid", ("Quest: %s (%s %s)"):format(qid, obj.kind, tostring(obj.event or obj.enemyId or obj.enemyElement or "")))
 							return
 						elseif obj and not questLogged[qid] then
@@ -2213,7 +2217,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
 		-- RepairRules.isRepaired(data.Repaired, id), Network.RepairObject:InvokeServer(id)). That spends gold, so it only happens when "Pay for boss portals" is on.
 		if bossRetryAt > now then -- lost the boss twice: farm (kills give xp and gold) until the retry time; Auto Feed levels the units picked on the Units tab
-			if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+			FS.need()
 			questGoWorld(g, frontier)
 			-- fruit to the hard cap on the team (owner's pick, 2026-11-30); one feed per step, cheapest fruit first, never more than the game says is needed
 			local fed = feedStep(g.Data:get("EquippedChampions") or {}, true)
@@ -2226,7 +2230,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		if def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id) then
 			local gold = (g.Data:get("Items") or {}).gold or 0
 			if Toggles.QuestPayPortals.Value and gold < def.price then -- fallback: farm until the portal is affordable (Auto Collect keeps the gold drops)
-				if not Toggles.AutoFarm.Value then Toggles.AutoFarm:SetValue(true) end
+				FS.need()
 				questGoWorld(g, frontier)
 				setBit("raid", ("Quest: farming gold for the %s portal (%s / %s)"):format(frontier, commas(gold), commas(def.price)))
 				return
