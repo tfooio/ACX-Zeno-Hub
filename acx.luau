@@ -544,8 +544,8 @@ sm:AddToggle("AutoSummon", {
 	Default = false,
 })
 sm:AddDropdown("SummonBanner", { Text = "Banner", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
-sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10" }, Default = 2 })
-sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only, one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
+sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2, Tooltip = "Max = the most your account can pull at once, read from the game (grows with merchant upgrades)." })
+sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only (the game ignores it above 10), one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
 sm:AddButton("Reset spent counter", function()
 	spent = 0
@@ -568,6 +568,14 @@ task.spawn(function()
 				local g = bind()
 				if not (g.N and g.Data) then return end
 				local banner, count = Options.SummonBanner.Value, tonumber(Options.SummonCount.Value)
+					if not count then -- "Max": the game's own cap = banner maxPullCount + upgrades (BannerRules.maxPulls, RepairRules.extraPulls; read 15 on 2026-12-01)
+						local okM, m = pcall(function()
+							local RS = game:GetService("ReplicatedStorage")
+							return require(RS.Shared.BannerRules).maxPulls(require(RS.Config.BannerConfig)[banner], require(RS.Shared.RepairRules).extraPulls(g.Data:get("Repaired"), g.Data:get("ExtraPulls")))
+						end)
+						count = okM and tonumber(m) or 10
+						if not okM then log("ERROR summon max pulls", tostring(m)) end
+					end
 				if not (g.Data:get("UnlockedBanners") or {})[banner] then
 					setBit("summon", "Summon: unlock the " .. banner .. " banner in game first")
 					task.wait(1)
