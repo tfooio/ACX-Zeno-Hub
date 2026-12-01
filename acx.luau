@@ -1268,6 +1268,7 @@ local function pressText(text) -- press a visible button by its label, like a cl
 end
 
 local overSeen
+local pendingVote, voteSince, lastVoteAt = nil, 0, 0 -- the end-of-raid vote the server has not acted on yet
 local resultsWaitSince = nil -- when the current results screen started being awaited (see the ERROR log below)
 task.spawn(function()
 	waitReady()
@@ -1300,8 +1301,20 @@ task.spawn(function()
 						return
 					end
 					resultsWaitSince = nil
-					if not over then overSeen = false return end
-					if overSeen then return end -- this results screen was already handled (a retry reuses the same server)
+					if not over then overSeen = false pendingVote = nil return end
+					if overSeen then -- this results screen was already handled (a retry reuses the same server)
+						-- the vote can be refused: Retry/Next stay locked ~30 s after a win (owner screenshot 2026-11-30, "Retry 0:26"; the hub sat 5 min after one early
+						-- vote). Send it again every 2 s; if Retry is still refused after 45 s, fall back to Return.
+						if pendingVote and os.clock() - lastVoteAt > 2 then
+							if pendingVote == "retry" and os.clock() - voteSince > 45 then
+								pendingVote = "lobby"
+								log("ERROR raid retry still refused after 45 s, returning instead")
+							end
+							lastVoteAt = os.clock()
+							g.N.MatchResults_SetVote:FireServer(pendingVote, 1)
+						end
+						return
+					end
 					overSeen = true
 					-- raid over (won or lost) -> chest, count, leave. The run chest does not exist yet when the verdict arrives (live 2026-11-30: 0 chests at the banner,
 					-- spawned ~4 s later, and a vote sent before it skipped it), so claim the moment it appears, then leave at once.
@@ -1328,11 +1341,9 @@ task.spawn(function()
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
-					if Options.RaidAfter.Value == "Retry" and nextTier == playedTier then
-						g.N.MatchResults_SetVote:FireServer("retry", 1) -- what the results screen's Retry sends (recorded)
-					else
-						g.N.MatchResults_SetVote:FireServer("lobby", 1) -- what Return sends (same call as the boss and quest paths)
-					end
+					pendingVote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier) and "retry" or "lobby"
+					voteSince, lastVoteAt = os.clock(), os.clock()
+					g.N.MatchResults_SetVote:FireServer(pendingVote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
 					task.wait(1) -- overSeen keeps this results screen from being handled twice
 				elseif game.PlaceId == OVERWORLD_PLACE then
