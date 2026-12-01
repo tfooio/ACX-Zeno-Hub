@@ -1598,7 +1598,7 @@ do
 end
 local sf = Tabs.Farm:AddLeftGroupbox("Smart Farm", "gem")
 sf:AddToggle("SmartFarm", { Text = "Smart Farm", Default = false, Tooltip = "Tests every world you can enter (about 75 s each, once every 12 h), then farms the best one for the goal below with Auto Farm. Lowest HP first. Turns Auto Raid, Auto Boss and the quest toggles off." })
-sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Evo item" }, Default = 1, Tooltip = "Gems: the world with the most gems per minute for you. Gold: the world with the most gold per minute for you. Evo item: farms the item chosen below." })
+sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Unit XP", "Evo item" }, Default = 1, Tooltip = "Gems / Gold: the world that pays the most per minute for you. Unit XP: the world where your team levels fastest (kills pay only a quarter past your level cap, so it is slow there). Evo item: farms the item chosen below." })
 sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1, Tooltip = "Ki Shard: a 0.1% drop on Blue Planet kills, so it farms Blue Planet. Shattered Earring: the Spirit User in Curse City gives 1-2 in its chest every 5 min, so it farms City and fights it each time it is back. Used when the goal is Evo item." })
 local smartRetest = false
 local function evoTarget() -- "ki_shard" | "shattered_earring" | nil
@@ -1675,7 +1675,7 @@ local function smartTravel(g, world) -- true when the game moved us (it answers 
 	return typeof(res) == "CFrame"
 end
 local function smartBest(goal) -- world with the highest rate for the goal, nil when nothing has been measured
-	local key, best, bestV = goal == "Gold" and "gold" or "gems", nil, -1
+	local key, best, bestV = goal == "Gold" and "gold" or goal == "Unit XP" and "xp" or "gems", nil, -1
 	for w, r in smartData.worlds or {} do
 		if type(r) == "table" and (r[key] or 0) > bestV then best, bestV = w, r[key] or 0 end
 	end
@@ -1685,6 +1685,8 @@ do -- self-check
 	local keep = smartData
 	smartData = { worlds = { a = { gems = 5, gold = 9 }, b = { gems = 7, gold = 1 } } }
 	assert(smartBest("Gems") == "b" and smartBest("Gold") == "a")
+	smartData = { worlds = { a = { gems = 9, xp = 3 }, b = { gems = 1, xp = 8 } } }
+	assert(smartBest("Unit XP") == "b" and smartBest("Gems") == "a")
 	smartData = { worlds = {} }
 	assert(smartBest("Gems") == nil)
 	smartData = keep
@@ -1695,7 +1697,9 @@ local function smartStep()
 	if not (g.N and g.Data) then return end
 	local function counters()
 		local st, it = g.Data:get("Stats") or {}, g.Data:get("Items") or {}
-		return st.TotalKills or 0, it.gems or 0, it.gold or 0
+		local ch, xp = g.Data:get("Champions") or {}, 0
+		for _, uid in g.Data:get("EquippedChampions") or {} do xp += ch[uid] and ch[uid].total_xp or 0 end -- the team's total XP: only the equipped units gain kill XP
+		return st.TotalKills or 0, it.gems or 0, it.gold or 0, xp
 	end
 	local evo = evoTarget()
 	if evo then -- fixed world, no benchmark: the drop only exists there
@@ -1710,7 +1714,9 @@ local function smartStep()
 		end
 		return
 	end
-	if smartRetest or not smartData.at or os.time() - smartData.at > SMART_RETEST_AFTER then
+	local noXp = false -- numbers saved before the Unit XP goal existed have no xp: measure again once
+	for _, r in smartData.worlds or {} do if type(r) == "table" and r.xp == nil then noXp = true end end
+	if smartRetest or not smartData.at or os.time() - smartData.at > SMART_RETEST_AFTER or (Options.SmartGoal.Value == "Unit XP" and noXp) then
 		smartRetest = false
 		local results = {}
 		for i, w in SMART_WORLDS do
@@ -1718,13 +1724,13 @@ local function smartStep()
 			setBit("raid", ("Smart Farm: testing %s (%d/%d)"):format(w, i, #SMART_WORLDS))
 			if smartTravel(g, w) then
 				task.wait(8) -- arrive and let the team reach the first pack
-				local k0, g0, o0 = counters()
+				local k0, g0, o0, x0 = counters()
 				local t0 = os.clock()
 				task.wait(SMART_TEST_SECONDS)
-				local k1, g1, o1 = counters()
+				local k1, g1, o1, x1 = counters()
 				local dt = os.clock() - t0
-				results[w] = { kills = (k1 - k0) / dt * 60, gems = (g1 - g0) / dt * 60, gold = (o1 - o0) / dt * 60 }
-				log(("INFO smart farm test %s: %.1f kills/min, %.0f gems/min, %.0f gold/min"):format(w, results[w].kills, results[w].gems, results[w].gold))
+				results[w] = { kills = (k1 - k0) / dt * 60, gems = (g1 - g0) / dt * 60, gold = (o1 - o0) / dt * 60, xp = (x1 - x0) / dt * 60 }
+				log(("INFO smart farm test %s: %.1f kills/min, %.0f gems/min, %.0f gold/min, %.0f team xp/min"):format(w, results[w].kills, results[w].gems, results[w].gold, results[w].xp))
 			else
 				log("INFO smart farm test", w, "skipped (cannot enter)")
 			end
