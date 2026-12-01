@@ -811,7 +811,12 @@ local function starUpStep(uids)
 		local c = champs[uid]
 		if c and (starBlockedUntil[uid] or 0) < os.clock() and not g.CR.starUpBlock(c) then
 			local copies = g.CR.autoFill(champs, uid, isEq, {})
-			if copies and #copies > 0 and g.CR.planStarUp(champs, uid, copies, isEq) then
+			local usesShiny -- never burn a shiny as fodder (owner lost one 2026-12-01), whatever the game's autoFill returns
+			for _, cu in copies or {} do if champs[cu] and champs[cu].shiny then usesShiny = true break end end
+			if usesShiny then
+				starBlockedUntil[uid] = os.clock() + 300
+				log("ERROR star-up skipped, the copies include a shiny", c.id, uid:sub(-4))
+			elseif copies and #copies > 0 and g.CR.planStarUp(champs, uid, copies, isEq) then
 				local ok, res = pcall(g.N.FuseChampion.InvokeServer, g.N.FuseChampion, uid, copies)
 				if ok and type(res) == "table" and res.success then
 					log(("INFO star-up %s #%s stars %d -> %d using %d copies"):format(c.id, uid:sub(-4), c.stars or 0, (c.stars or 0) + 1, #copies))
