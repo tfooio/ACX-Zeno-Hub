@@ -1474,7 +1474,7 @@ local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fall
 local function bossStep()
 	local g = bind()
 	if not (g.N and g.world and g.C and g.TU) then return end
-	local world = (not Toggles.AutoBoss.Value and FS.evoBoss and FS.evoBoss()) or Options.BossWorld.Value -- Smart Farm's Evo item goal borrows this step for the City boss
+	local world = Options.BossWorld.Value
 	if game.PlaceId == RAID_PLACE then
 		FS.need()
 		if not bossOutcome then return end
@@ -1497,7 +1497,6 @@ local function bossStep()
 			bossRetryAt, bossLosses = os.clock() + 600, 0
 			log("INFO quest: lost the boss twice, leveling up for 10 min before the next try")
 		end
-		if FS.bossDone then FS.bossDone() end
 		g.N.MatchResults_SetVote:FireServer("lobby", 1) -- Return
 	elseif game.PlaceId == OVERWORLD_PLACE then
 		if os.clock() < bossBlockedUntil then return end
@@ -1541,18 +1540,13 @@ local function bossStep()
 end
 task.spawn(function()
 	waitReady()
-	local evoHeld = false
 	while alive do
-		local evoBoss = not Toggles.AutoBoss.Value and FS.evoBoss and FS.evoBoss() -- Smart Farm (Evo item: Shattered Earring) wants a City boss fight now
-		if Toggles.AutoBoss.Value or evoBoss then
+		if Toggles.AutoBoss.Value then
 			bossHold = game.PlaceId == OVERWORLD_PLACE
-			raidBusy = bossHold and not (evoBoss and os.clock() < bossBlockedUntil) -- a refused challenge must not freeze the farm
+			raidBusy = bossHold
 			local ok, err = xpcall(bossStep, debug.traceback)
-			raidBusy = bossHold and (Toggles.AutoBoss.Value or (evoBoss and os.clock() >= bossBlockedUntil) or false)
+			raidBusy = bossHold and Toggles.AutoBoss.Value
 			if not ok then log("ERROR boss", err) task.wait(3) end
-			evoHeld = evoBoss and true or false
-		elseif evoHeld then -- the evo boss is on cooldown again: hand the character back to the farm
-			evoHeld, bossHold, raidBusy = false, false, false
 		end
 		task.wait(3)
 	end
@@ -1605,19 +1599,48 @@ end
 local sf = Tabs.Farm:AddLeftGroupbox("Smart Farm", "gem")
 sf:AddToggle("SmartFarm", { Text = "Smart Farm", Default = false, Tooltip = "Tests every world you can enter (about 75 s each, once every 12 h), then farms the best one for the goal below with Auto Farm. Lowest HP first. Turns Auto Raid, Auto Boss and the quest toggles off." })
 sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Evo item" }, Default = 1, Tooltip = "Gems: the world with the most gems per minute for you. Gold: the world with the most gold per minute for you. Evo item: farms the item chosen below." })
-sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1, Tooltip = "Ki Shard: a 0.1% drop on Blue Planet kills, so it farms Blue Planet. Shattered Earring: the City boss drops 1-2 every 5 min, so it farms City and fights the boss each time it is back. Used when the goal is Evo item." })
+sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1, Tooltip = "Ki Shard: a 0.1% drop on Blue Planet kills, so it farms Blue Planet. Shattered Earring: the Spirit User in Curse City gives 1-2 in its chest every 5 min, so it farms City and fights it each time it is back. Used when the goal is Evo item." })
 local smartRetest = false
-local evoBossFile = ROOT .. "/evoboss_" .. LP.UserId .. ".txt" -- when the City boss is back (os.time); the hub reloads on every place change, so it cannot live in a variable
 local function evoTarget() -- "ki_shard" | "shattered_earring" | nil
 	if not (Toggles.SmartFarm.Value and Options.SmartGoal.Value == "Evo item") then return nil end
 	return Options.SmartEvo.Value:find("Earring") and "shattered_earring" or "ki_shard"
 end
-FS.evoBoss = function() -- the world to fight the boss in right now (nil when nothing is due)
-	if evoTarget() ~= "shattered_earring" then return nil end
-	if game.PlaceId == RAID_PLACE or os.time() >= (tonumber(isfile(evoBossFile) and readfile(evoBossFile)) or 0) then return "city" end
-end
-FS.bossDone = function() -- called when the boss fight ends: the next one is due in 5 min
-	if evoTarget() == "shattered_earring" then pcall(writefile, evoBossFile, tostring(os.time() + 300)) end
+-- The earrings are in the chest of the overworld Spirit User (Worlds.city camps.spirit_user.boss: chest 1-2 earrings + gems, gold and city fruit, respawn 300 s), NOT the gate boss.
+-- Verified live 2026-12-01: EngagePack on its pack wakes it (48k HP, about 75 s with the team re-engaging every 1.5 s), it dies, a "Chest" appears next to the camp, OpenChest(ChestId) paid 2 earrings.
+-- The farm skips OverworldBoss entities on purpose, so this fights it itself and pauses the farm meanwhile.
+local function evoBossFight(g)
+	local boss, pack
+	for i, v in g.world:query(g.C.OverworldBoss) do
+		if v.worldId == "city" then boss, pack = i, g.Packs.packOf(i) end
+	end
+	if not (boss and pack) then return false end
+	local root = hrp()
+	local cen = g.Packs.activeCentroid(pack)
+	if not (root and cen) then return false end
+	raidBusy = true -- the farm must not drag the team to other packs meanwhile
+	local okf, errf = xpcall(function()
+		setBit("raid", "Smart Farm: fighting the Spirit User")
+		for _ = 1, 40 do -- script teleports over ~50 studs are refused, so close in with hops
+			root = hrp() or root
+			local d = Vector3.new(cen.X - root.Position.X, 0, cen.Z - root.Position.Z)
+			if d.Magnitude <= 60 then break end
+			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 55))
+			task.wait(0.4)
+		end
+		local t0 = os.clock()
+		while os.clock() - t0 < 120 and Toggles.SmartFarm.Value and game.PlaceId == OVERWORLD_PLACE do
+			local okh, hp = pcall(function() return g.world:get(boss, g.C.CurrentHealth) end)
+			if not okh or not hp or hp <= 0 then break end -- the entity is gone once it is dead
+			g.N.EngagePack:FireServer(g.rep:get_server_entity(pack))
+			task.wait(1.5)
+		end
+		log("INFO evo boss fight ended after", math.floor(os.clock() - t0), "s")
+		task.wait(3) -- the chest appears a moment after the kill
+		claimChests(g)
+	end, debug.traceback)
+	raidBusy = false
+	if not okf then log("ERROR evo boss fight", errf) end
+	return true
 end
 sf:AddButton("Test worlds again", function() smartRetest = true end)
 local function smartCurrentWorld()
@@ -1681,6 +1704,9 @@ local function smartStep()
 		if smartCurrentWorld() ~= world then
 			log("INFO smart farm: going to", world, "for", evo)
 			if smartTravel(g, world) then task.wait(4) else log("ERROR smart farm: could not enter", world) smartBlockedUntil = os.clock() + 60 end
+		elseif evo == "shattered_earring" then
+			if #game:GetService("CollectionService"):GetTagged("Chest") > 0 then claimChests(g) end -- a chest left over from before a reload
+			evoBossFight(g)
 		end
 		return
 	end
@@ -2336,7 +2362,7 @@ local function unlockStep()
 	local progress = { unlocked = g.Data:get("UnlockedBanners") or {}, cleared = g.Data:get("ClearedBosses") or {} }
 	for _, id in BANNER_WORLDS do
 		if g.BR.canUnlock(id, progress) and (bannerBlockedUntil[id] or 0) < os.clock() then
-			raidBusy = true -- the farm must not drag us away from the stand
+			raidBusy, FS.unlockHeld = true, true -- the farm must not drag us away from the stand
 			setBit("claim", "Unlocking the " .. id .. " banner")
 			local root = hrp()
 			if not root then return end
@@ -2369,7 +2395,7 @@ task.spawn(function()
 	while alive do
 		if Toggles.AutoUnlockBanners.Value then
 			local ok, err = xpcall(unlockStep, debug.traceback)
-			raidBusy = false
+			if FS.unlockHeld then raidBusy, FS.unlockHeld = false, false end -- only release what this loop took (it used to clear every other feature's hold too)
 			if not ok then log("ERROR banners", err) task.wait(3) end
 		end
 		task.wait(8)
