@@ -367,7 +367,8 @@ local function bestSpot(list, target, from, reach)
 end
 
 -- the pack position that has the most packs within reach of itself, over every pack (ties: closest to us); returns pos, count
-local function bestGlobalSpot(list, from, reach)
+local FS = { on = false } -- Smart Farm state and helpers in one local (the main chunk is at Luau's 200-locals limit)
+function FS.bestSpot(list, from, reach)
 	local best, bestN, bestD
 	for _, c in list do
 		local n, d = packsInRange(list, c.pos, reach), flatDist(c.pos, from)
@@ -377,9 +378,9 @@ local function bestGlobalSpot(list, from, reach)
 end
 do -- self-check
 	local P = function(x) return { pos = Vector3.new(x, 0, 0) } end
-	local spot, n = bestGlobalSpot({ P(0), P(50), P(100), P(1000) }, Vector3.zero, 105)
+	local spot, n = FS.bestSpot({ P(0), P(50), P(100), P(1000) }, Vector3.zero, 105)
 	assert(n == 3 and spot.X <= 100) -- three packs share a spot; the far one does not count
-	assert(select(2, bestGlobalSpot({}, Vector3.zero, 105)) == 0)
+	assert(select(2, FS.bestSpot({}, Vector3.zero, 105)) == 0)
 end
 
 -- how many of my champions are standing / knocked out (the game is hard: units go down and need a moment to recover)
@@ -396,6 +397,8 @@ local function teamState(g, me)
 end
 
 local curPack -- the pack the team is currently ordered to attack
+-- FS.on: Smart Farm is on: it fights the packs with the least HP first, whatever the Target Priority box says (Nearest locked onto a 100k-HP pack for 47 s)
+function FS.priority() return FS.on and "Lowest HP" or Options.Priority.Value end
 -- Auto Quest sets this to { enemyId = "water_kunoichi" } or { element = "Fire" }: packs with a matching enemy are fought first (the rest only when none is around).
 -- An enemy's id is its CharacterModel's name and its element comes from CharacterDefs (checked live 2026-11-30: fire_jonin = Fire, snake_ninja = Nature).
 local questWant
@@ -458,7 +461,7 @@ local function farmStep()
 	local reach = g.MAX - 15 -- flat distance an attack order can cover (the game's limit is 120)
 	if Toggles.TeleportToEnemies.Value and #list > 0 then
 		-- park where the most packs are in order range (owner 2026-11-30): stay while this spot is nearly as good as the best one, move only for a clear gain
-		local gSpot, gN = bestGlobalSpot(list, root.Position, reach)
+		local gSpot, gN = FS.bestSpot(list, root.Position, reach)
 		local here = packsInRange(list, root.Position, reach)
 		if gSpot and gN >= here + 2 then
 			local away = Vector3.new(root.Position.X - gSpot.X, 0, root.Position.Z - gSpot.Z)
@@ -471,12 +474,12 @@ local function farmStep()
 	end
 	local near = {} -- fight what is already in order range first; the rest only when nothing is
 	for _, c in list do if flatDist(c.pos, root.Position) <= reach then near[#near + 1] = c end end
-	local t = stickyPick(#near > 0 and near or list, curPack, Options.Priority.Value, root.Position, function(c)
+	local t = stickyPick(#near > 0 and near or list, curPack, FS.priority(), root.Position, function(c)
 		return Toggles.TeleportToEnemies.Value or flatDist(c.pos, root.Position) <= reach
 	end)
 	if (t and t.ref) ~= curPack then
 		curPack = t and t.ref
-		if t then log(("INFO target hp=%d dist=%d packs=%d mode=%s"):format(t.hp, flatDist(t.pos, root.Position), #list, Options.Priority.Value)) end
+		if t then log(("INFO target hp=%d dist=%d packs=%d mode=%s"):format(t.hp, flatDist(t.pos, root.Position), #list, FS.priority())) end
 	end
 	if t then
 		local inRange = flatDist(t.pos, root.Position) <= reach
@@ -492,19 +495,67 @@ local function farmStep()
 		end
 		if inRange then g.N.EngagePack:FireServer(g.rep:get_server_entity(t.ref)) end
 	end
-	if Toggles.UseAbilities.Value then
-		for _, id in g.Data:get("EquippedChampions") or {} do
-			if g.Orders.AbilityReady(id) then g.Orders.ActivateAbility(id) end
-		end
-	end
 	setStatus(("Auto Farm: on\nKills: %s\nEnemy packs: %d"):format(tostring((g.Data:get("Stats") or {}).TotalKills), #list))
 end
 
 task.spawn(function()
 	while alive do
-		if Toggles.AutoFarm.Value then
+		if Toggles.AutoFarm.Value or FS.on then -- Smart Farm farms by itself, Auto Farm does not need to be on
 			local ok, err = xpcall(farmStep, debug.traceback)
 			if not ok then log("ERROR farm", err) task.wait(3) end
+		end
+		task.wait(1)
+	end
+end)
+
+-- Auto Collect (owner 2026-11-30): the game claims a drop only when the player stands within ~15-20 studs (DropPhysics, Network.ClaimDrop(dropId), one claim per drop group)
+-- and an unclaimed drop expires after ~60 s (DropInfo.expiresAt) - live: 27 gold drops lay out of reach while the team farmed. This claims every landed drop at once.
+do
+	main:AddToggle("AutoCollect", { Text = "Auto Collect Drops", Default = true, Tooltip = "Claims every coin, gem and item drop as soon as it lands, wherever it is, so nothing expires on the ground." })
+	local claimed, count, lastLog = {}, 0, os.clock()
+	task.spawn(function()
+		waitReady()
+		while alive do
+			if Toggles.AutoCollect.Value then
+				local ok, err = xpcall(function()
+					local g = bind()
+					if not (g.world and g.C and g.N) then return end
+					local now = os.clock()
+					for _, _, _, info in g.world:query(g.C.Position, g.C.DropModel, g.C.DropInfo):with(g.C.Drop) do -- entity, Position, DropModel, DropInfo
+						local grp = info.group
+						if info.state ~= "collected" and info.id and not claimed[info.id] and not (grp and grp.claimed) and now >= (info.pickupAt or 0) then
+							claimed[info.id] = now
+							if grp then grp.claimed = true end
+							g.N.ClaimDrop:FireServer(info.id)
+							count += 1
+						end
+					end
+					for id, t in claimed do if now - t > 120 then claimed[id] = nil end end
+					if count > 0 and now - lastLog > 60 then
+						log("INFO auto collect: claimed", count, "drops in the last minute")
+						count, lastLog = 0, now
+					end
+				end, debug.traceback)
+				if not ok then log("ERROR auto collect", err) task.wait(3) end
+			end
+			task.wait(0.5)
+		end
+	end)
+end
+
+-- Abilities have their own loop (owner 2026-11-30): they fire whether or not Auto Farm is on.
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.UseAbilities.Value then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not (g.Data and g.Orders) then return end
+				for _, id in g.Data:get("EquippedChampions") or {} do
+					if g.Orders.AbilityReady(id) then g.Orders.ActivateAbility(id) end
+				end
+			end, debug.traceback)
+			if not ok then log("ERROR abilities", err) task.wait(3) end
 		end
 		task.wait(1)
 	end
@@ -1189,93 +1240,6 @@ task.spawn(function()
 	end
 end)
 
--- Equipped team display (display only): the game has ONE equipped team of up to 5 units, no saved team presets. Each tile is a live 3D
--- portrait of the champion in that slot (a ViewportFrame of the game's own character model) with its level, refreshed every few seconds.
-local teamBox = Tabs.Raid:AddLeftGroupbox("Equipped Team", "users")
-local TEAM_TILES = 5
-local tileFrame = Instance.new("Frame")
-tileFrame.BackgroundTransparency = 1
-tileFrame.Size = UDim2.new(1, 0, 1, 0)
-local tileLayout = Instance.new("UIListLayout")
-tileLayout.FillDirection = Enum.FillDirection.Horizontal
-tileLayout.Padding = UDim.new(0, 6)
-tileLayout.Parent = tileFrame
-local tiles = {}
-for i = 1, TEAM_TILES do
-	local t = {}
-	t.frame = Instance.new("Frame")
-	t.frame.Size = UDim2.fromOffset(64, 84)
-	t.frame.BackgroundColor3 = Library.Scheme.MainColor
-	t.frame.Parent = tileFrame
-	local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 8) corner.Parent = t.frame
-	local stroke = Instance.new("UIStroke") stroke.Color = Library.Scheme.OutlineColor stroke.Thickness = 1 stroke.Parent = t.frame
-	t.vp = Instance.new("ViewportFrame")
-	t.vp.BackgroundTransparency = 1
-	t.vp.Size = UDim2.new(1, -6, 1, -24)
-	t.vp.Position = UDim2.fromOffset(3, 3)
-	t.vp.Parent = t.frame
-	t.cam = Instance.new("Camera") t.cam.Parent = t.vp
-	t.vp.CurrentCamera = t.cam
-	t.label = Instance.new("TextLabel")
-	t.label.BackgroundTransparency = 1
-	t.label.Size = UDim2.new(1, -4, 0, 18)
-	t.label.Position = UDim2.new(0, 2, 1, -20)
-	t.label.TextColor3 = Library.Scheme.FontColor
-	t.label.TextSize = 12
-	t.label.FontFace = Library.Scheme.Font
-	t.label.TextTruncate = Enum.TextTruncate.AtEnd
-	t.label.Text = tostring(i)
-	t.label.Parent = t.frame
-	tiles[i] = t
-end
-teamBox:AddUIPassthrough("TeamTiles", { Instance = tileFrame, Height = 88 })
-
-local function modelFor(id)
-	local RS = game:GetService("ReplicatedStorage")
-	for _, folder in { "CharactersSkinned", "Characters" } do
-		local f = RS:FindFirstChild(folder)
-		local m = f and f:FindFirstChild(id)
-		if m then return m end
-	end
-end
-local function refreshTiles()
-	local g = bind()
-	if not g.Data then return end
-	local team = g.Data:get("EquippedChampions") or {}
-	local champs = g.Data:get("Champions") or {}
-	local LC = require(game:GetService("ReplicatedStorage").Config.LevelConfig)
-	fixIdentity()
-	for i, t in tiles do
-		local c = champs[team[i]]
-		local key = c and (c.id .. ":" .. tostring(team[i])) or ""
-		if t.shown ~= key then
-			t.shown = key
-			for _, ch in t.vp:GetChildren() do if ch ~= t.cam then ch:Destroy() end end
-			if c then
-				local src = modelFor(c.id)
-				if src then
-					local clone = src:Clone()
-					for _, d in clone:GetDescendants() do if d:IsA("Script") or d:IsA("LocalScript") then d:Destroy() end end
-					clone.Parent = t.vp
-					local cf, size = clone:GetBoundingBox()
-					local focus = cf.Position + Vector3.new(0, size.Y * 0.15, 0)
-					t.cam.CFrame = CFrame.lookAt(focus + Vector3.new(0, 0, math.max(size.Magnitude * 0.7, 4)), focus)
-				end
-			end
-		end
-		local okl, r = pcall(LC.resolve, c or {})
-		t.label.Text = c and (("L%d %s"):format(okl and r.level or 1, c.id:gsub("_", " "))) or tostring(i)
-	end
-end
-task.spawn(function()
-	waitReady()
-	while alive do
-		local ok, err = xpcall(refreshTiles, debug.traceback)
-		if not ok then log("ERROR tiles", err) end
-		task.wait(4)
-	end
-end)
-
 local raidsFile = ROOT .. "/raids_done_" .. LP.UserId .. ".txt"
 local raidsDone = tonumber(isfile(raidsFile) and readfile(raidsFile)) or 0
 ab:AddButton("Reset raid counter", function()
@@ -1299,7 +1263,7 @@ local function pressText(text) -- press a visible button by its label, like a cl
 end
 
 local overSeen
-local pendingVote, voteSince, lastVoteAt = nil, 0, 0 -- the end-of-raid vote the server has not acted on yet
+local RV = { vote = nil, since = 0, lastAt = 0 } -- the end-of-raid vote the server has not acted on yet
 local resultsWaitSince = nil -- when the current results screen started being awaited (see the ERROR log below)
 task.spawn(function()
 	waitReady()
@@ -1332,17 +1296,17 @@ task.spawn(function()
 						return
 					end
 					resultsWaitSince = nil
-					if not over then overSeen = false pendingVote = nil return end
+					if not over then overSeen = false RV.vote = nil return end
 					if overSeen then -- this results screen was already handled (a retry reuses the same server)
 						-- the vote can be refused: Retry/Next stay locked ~30 s after a win (owner screenshot 2026-11-30, "Retry 0:26"; the hub sat 5 min after one early
 						-- vote). Send it again every 2 s; if Retry is still refused after 45 s, fall back to Return.
-						if pendingVote and os.clock() - lastVoteAt > 2 then
-							if pendingVote == "retry" and os.clock() - voteSince > 45 then
-								pendingVote = "lobby"
+						if RV.vote and os.clock() - RV.lastAt > 2 then
+							if RV.vote == "retry" and os.clock() - RV.since > 45 then
+								RV.vote = "lobby"
 								log("ERROR raid retry still refused after 45 s, returning instead")
 							end
-							lastVoteAt = os.clock()
-							g.N.MatchResults_SetVote:FireServer(pendingVote, 1)
+							RV.lastAt = os.clock()
+							g.N.MatchResults_SetVote:FireServer(RV.vote, 1)
 						end
 						return
 					end
@@ -1372,9 +1336,9 @@ task.spawn(function()
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
-					pendingVote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier) and "retry" or "lobby"
-					voteSince, lastVoteAt = os.clock(), os.clock()
-					g.N.MatchResults_SetVote:FireServer(pendingVote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
+					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier) and "retry" or "lobby"
+					RV.since, RV.lastAt = os.clock(), os.clock()
+					g.N.MatchResults_SetVote:FireServer(RV.vote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
 					task.wait(1) -- overSeen keeps this results screen from being handled twice
 				elseif game.PlaceId == OVERWORLD_PLACE then
@@ -1639,6 +1603,133 @@ Toggles.AutoRaid:OnChanged(function()
 	if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
 	if Toggles.AutoRaid.Value and Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
 end)
+-- ===== SMART FARM =====
+-- Which world farms best differs per account (team strength, unlocked worlds), so nothing is hard-coded: the hub tests every world it can enter for SMART_TEST_SECONDS
+-- each (kills, gems and gold per minute from the save), keeps the numbers per account in AnimeChampionsX/smartfarm_<UserId>.json (workspace only, never committed),
+-- and farms the best one for the chosen goal. Tests repeat after 12 h or with the button. Measured on one account 2026-11-30 (100 s each): gems/min city 95, ninja 103,
+-- pirate 82, alien 76; gold/min city 12,048, ninja 4,760, pirate 2,014, alien 1,057 - the winners were close for gems and far apart for gold.
+do -- own scope: the file is close to Luau's 200-locals limit for the main chunk
+local SMART_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
+local SMART_TEST_SECONDS, SMART_RETEST_AFTER = 75, 12 * 3600
+local smartFile = ROOT .. "/smartfarm_" .. LP.UserId .. ".json"
+local smartData = {} -- { at = os.time(), worlds = { city = { kills, gems, gold } per minute } }
+do
+	local okj, data = pcall(function() return isfile(smartFile) and game:GetService("HttpService"):JSONDecode(readfile(smartFile)) end)
+	if okj and type(data) == "table" and type(data.worlds) == "table" then smartData = data end
+end
+local sf = Tabs.Farm:AddLeftGroupbox("Smart Farm", "gem")
+sf:AddToggle("SmartFarm", { Text = "Smart Farm", Default = false, Tooltip = "Tests every world you can enter (about 75 s each, once every 12 h), then farms the best one for the goal below with Auto Farm. Lowest HP first. Turns Auto Raid, Auto Boss and the quest toggles off." })
+sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold" }, Default = 1, Tooltip = "Gems: the world with the most gems per minute for you. Gold: the world with the most gold per minute for you." })
+local smartRetest = false
+sf:AddButton("Test worlds again", function() smartRetest = true end)
+local function smartCurrentWorld()
+	local root = hrp()
+	if not root then return nil end
+	local best, bestD
+	for _, w in SMART_WORLDS do
+		local gate = bossGate(w)
+		if gate then
+			local d = flatDist(gate:GetPivot().Position, root.Position)
+			if not bestD or d < bestD then best, bestD = w, d end
+		end
+	end
+	return best
+end
+Toggles.SmartFarm:OnChanged(function()
+	FS.on = Toggles.SmartFarm.Value
+	if FS.on then
+		for _, n in { "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest" } do
+			if Toggles[n] and Toggles[n].Value then Toggles[n]:SetValue(false) end
+		end
+		raidBusy = false
+	else
+		setBit("raid", "")
+	end
+end)
+for _, n in { "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest" } do
+	Toggles[n]:OnChanged(function() if Toggles[n].Value and Toggles.SmartFarm.Value then Toggles.SmartFarm:SetValue(false) end end)
+end
+local function smartTravel(g, world) -- true when the game moved us (it answers with the arrival CFrame); a refusal (world locked) answers with something else
+	local ok, res = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, world)
+	if not ok then log("ERROR smart farm travel", world, tostring(res)) return false end
+	return typeof(res) == "CFrame"
+end
+local function smartBest(goal) -- world with the highest rate for the goal, nil when nothing has been measured
+	local key, best, bestV = goal == "Gold" and "gold" or "gems", nil, -1
+	for w, r in smartData.worlds or {} do
+		if type(r) == "table" and (r[key] or 0) > bestV then best, bestV = w, r[key] or 0 end
+	end
+	return best, bestV
+end
+do -- self-check
+	local keep = smartData
+	smartData = { worlds = { a = { gems = 5, gold = 9 }, b = { gems = 7, gold = 1 } } }
+	assert(smartBest("Gems") == "b" and smartBest("Gold") == "a")
+	smartData = { worlds = {} }
+	assert(smartBest("Gems") == nil)
+	smartData = keep
+end
+local smartBlockedUntil = 0
+local function smartStep()
+	local g = bind()
+	if not (g.N and g.Data) then return end
+	local function counters()
+		local st, it = g.Data:get("Stats") or {}, g.Data:get("Items") or {}
+		return st.TotalKills or 0, it.gems or 0, it.gold or 0
+	end
+	if smartRetest or not smartData.at or os.time() - smartData.at > SMART_RETEST_AFTER then
+		smartRetest = false
+		local results = {}
+		for i, w in SMART_WORLDS do
+			if not Toggles.SmartFarm.Value or game.PlaceId ~= OVERWORLD_PLACE then return end -- switched off or moved to a raid mid-test: keep the old numbers
+			setBit("raid", ("Smart Farm: testing %s (%d/%d)"):format(w, i, #SMART_WORLDS))
+			if smartTravel(g, w) then
+				task.wait(8) -- arrive and let the team reach the first pack
+				local k0, g0, o0 = counters()
+				local t0 = os.clock()
+				task.wait(SMART_TEST_SECONDS)
+				local k1, g1, o1 = counters()
+				local dt = os.clock() - t0
+				results[w] = { kills = (k1 - k0) / dt * 60, gems = (g1 - g0) / dt * 60, gold = (o1 - o0) / dt * 60 }
+				log(("INFO smart farm test %s: %.1f kills/min, %.0f gems/min, %.0f gold/min"):format(w, results[w].kills, results[w].gems, results[w].gold))
+			else
+				log("INFO smart farm test", w, "skipped (cannot enter)")
+			end
+		end
+		if next(results) then
+			smartData = { at = os.time(), worlds = results }
+			pcall(writefile, smartFile, game:GetService("HttpService"):JSONEncode(smartData))
+		else
+			smartBlockedUntil = os.clock() + 300
+			log("ERROR smart farm: no world could be tested")
+		end
+	end
+	local goal = Options.SmartGoal.Value
+	local best, rate = smartBest(goal)
+	if not best then setBit("raid", "Smart Farm: no results yet") return end
+	setBit("raid", ("Smart Farm: %s in %s (%.0f/min)"):format(goal, best, rate))
+	if smartCurrentWorld() ~= best then
+		log("INFO smart farm: going to", best, "for", goal)
+		if not smartTravel(g, best) then
+			log("ERROR smart farm: could not enter", best)
+			smartBlockedUntil = os.clock() + 60
+		else
+			task.wait(4)
+		end
+	end
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.SmartFarm.Value and game.PlaceId == OVERWORLD_PLACE and os.clock() >= smartBlockedUntil then
+			local ok, err = xpcall(smartStep, debug.traceback)
+			if not ok then log("ERROR smart farm", err) task.wait(10) end
+		end
+		task.wait(5)
+	end
+end)
+end
+
 local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
 local SUPPORTED_KILL = { kill = true, event = true, collect = true, stat = true } -- stat (e.g. total kills) fills up by farming -- collect = the item drops from kills of obj.from (water_shinobi 30%, pity after 4), so it is farmed like a kill
