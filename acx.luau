@@ -366,6 +366,22 @@ local function bestSpot(list, target, from, reach)
 	return best, bestN
 end
 
+-- the pack position that has the most packs within reach of itself, over every pack (ties: closest to us); returns pos, count
+local function bestGlobalSpot(list, from, reach)
+	local best, bestN, bestD
+	for _, c in list do
+		local n, d = packsInRange(list, c.pos, reach), flatDist(c.pos, from)
+		if not best or n > bestN or (n == bestN and d < bestD) then best, bestN, bestD = c.pos, n, d end
+	end
+	return best, bestN or 0
+end
+do -- self-check
+	local P = function(x) return { pos = Vector3.new(x, 0, 0) } end
+	local spot, n = bestGlobalSpot({ P(0), P(50), P(100), P(1000) }, Vector3.zero, 105)
+	assert(n == 3 and spot.X <= 100) -- three packs share a spot; the far one does not count
+	assert(select(2, bestGlobalSpot({}, Vector3.zero, 105)) == 0)
+end
+
 -- how many of my champions are standing / knocked out (the game is hard: units go down and need a moment to recover)
 local function teamState(g, me)
 	local up, down = 0, 0
@@ -440,7 +456,22 @@ local function farmStep()
 		if #wanted > 0 then list = wanted end
 	end
 	local reach = g.MAX - 15 -- flat distance an attack order can cover (the game's limit is 120)
-	local t = stickyPick(list, curPack, Options.Priority.Value, root.Position, function(c)
+	if Toggles.TeleportToEnemies.Value and #list > 0 then
+		-- park where the most packs are in order range (owner 2026-11-30): stay while this spot is nearly as good as the best one, move only for a clear gain
+		local gSpot, gN = bestGlobalSpot(list, root.Position, reach)
+		local here = packsInRange(list, root.Position, reach)
+		if gSpot and gN >= here + 2 then
+			local away = Vector3.new(root.Position.X - gSpot.X, 0, root.Position.Z - gSpot.Z)
+			local back = away.Magnitude > 1 and away.Unit * 12 or Vector3.zero
+			tp(CFrame.new(gSpot + back + Vector3.new(0, 4, 0)))
+			root = hrp() or root
+			curPack = nil
+			log(("INFO farm spot moved: packs in reach %d -> %d"):format(here, gN))
+		end
+	end
+	local near = {} -- fight what is already in order range first; the rest only when nothing is
+	for _, c in list do if flatDist(c.pos, root.Position) <= reach then near[#near + 1] = c end end
+	local t = stickyPick(#near > 0 and near or list, curPack, Options.Priority.Value, root.Position, function(c)
 		return Toggles.TeleportToEnemies.Value or flatDist(c.pos, root.Position) <= reach
 	end)
 	if (t and t.ref) ~= curPack then
