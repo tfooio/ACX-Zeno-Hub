@@ -263,6 +263,7 @@ local Window = Library:CreateWindow({
 })
 local Tabs = {
 	Farm = Window:AddTab("Farm", "swords"),
+	Priority = Window:AddTab("Priority", "list-ordered"),
 	Raid = Window:AddTab("Raid", "castle"),
 	Summon = Window:AddTab("Summon", "sparkles"),
 	Quests = Window:AddTab("Quests", "scroll"),
@@ -1425,7 +1426,7 @@ task.spawn(function()
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
-					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier) and "retry" or "lobby"
+					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier and not Toggles.AutoPriority.Value) and "retry" or "lobby" -- under Auto Priority every raid returns to the overworld so the job list is looked at again
 					RV.since, RV.lastAt = os.clock(), os.clock()
 					g.N.MatchResults_SetVote:FireServer(RV.vote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
@@ -1905,6 +1906,7 @@ dq:AddToggle("AutoDailies", { Text = "Auto Dailies", Default = false, Tooltip = 
 dq:AddToggle("DailySummon", { Text = "Do the summon daily (spends gems)", Default = false, Tooltip = "That daily needs 10 pulls (about 500 gems) on the banner chosen on the Summon tab and pays 1,800 gems. Off: it is skipped." })
 local MANAGED = { "SmartFarm", "AutoFarm", "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest", "AutoFeed" }
 local DD = { active = false, changing = false, abort = false, skip = {}, nextCheck = 0, mods = nil }
+QX.DD = DD -- Auto Priority reads it
 for _, n in MANAGED do
 	Toggles[n]:OnChanged(function() if DD.active and not DD.changing then DD.abort = true end end)
 end
@@ -2164,6 +2166,7 @@ end
 -- and the run starts with Lobby.SetReady(true, 1) like a raid. The mission is a fight in the instance place; winning it once meets the objective. The hub reloads in the
 -- instance, so which mission is running is kept in a file; there Auto Farm fights, and on the result the chest is opened and "lobby" (Return) is voted.
 local questMissionFile = ROOT .. "/quest_mission_" .. LP.UserId .. ".txt"
+QX.missionFile = questMissionFile
 -- Lost missions are remembered in a file (the hub reloads in every place, so an in-memory skip timer is gone by the time the overworld loads again; pirate_deeper_dig was
 -- retried at once, twice, 2026-11-30). Two defeats of one mission within 30 minutes pause it for the rest of that half hour.
 local questLossFile = ROOT .. "/quest_losses_" .. LP.UserId .. ".txt"
@@ -2557,6 +2560,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 	end
 	if side then setBit("raid", "Side quests: nothing left that can run now") return end
 	if frontier and not Toggles.QuestBosses.Value then
+		QX.idle.quest = os.clock() + 300 -- Auto Priority moves on to the next job and tries the quests again in 5 min
 		setBit("raid", ("Quest: nothing left to farm here. The %s boss opens the next world (turn on Fight world bosses)"):format(frontier))
 	elseif frontier then -- no quest left that can run: the frontier world's boss opens the next world
 		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
@@ -2601,6 +2605,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		end
 		setBit("raid", "Quest: boss of " .. frontier)
 	else
+		QX.idle.quest = os.clock() + 300
 		setBit("raid", "Quest: nothing left to do")
 	end
 end
@@ -2621,6 +2626,105 @@ task.spawn(function()
 		task.wait(3)
 	end
 end)
+
+-- ===== PRIORITY =====
+-- One scheduler instead of Auto Raid / Auto Boss / Auto Quest / Auto Farm fighting over the character (modelled on BigFroot's Priority tab, owner 2026-12-02): the first job in the
+-- list that is switched on and has work runs; the others are switched off. A fight, raid or mission in progress is never interrupted. It only flips the same toggles the player
+-- would, so every job keeps its own loop. A job with nothing to do (QX.idle[job] = os.clock() until which it rests) is skipped: Quest reports that, Boss rests while its gate is blocked.
+QX.idle = {}
+QX.JOBS = { raid = "Raid", boss = "Boss", quest = "Quest", farm = "Farm" }
+QX.JOBTOGGLE = { raid = "AutoRaid", boss = "AutoBoss", quest = "AutoQuest", farm = "AutoFarm" }
+do -- own scope: the main chunk is at Luau's 200-local limit
+local pr = Tabs.Priority:AddLeftGroupbox("Auto Priority", "list-ordered")
+pr:AddToggle("AutoPriority", { Text = "Auto Priority", Default = false, Tooltip = "Runs the first job below that is on and has work. A fight, raid or mission in progress finishes first. While it is on it switches Auto Raid, Auto Boss, Auto Quest and Auto Farm for you." })
+local prOrderLabel = pr:AddLabel("", true)
+pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm" }, Default = 1, Tooltip = "Pick a job, then move it up or down. Top is taken first." })
+pr:AddButton("Move up", function() QX.prioMove(-1) end)
+pr:AddButton("Move down", function() QX.prioMove(1) end)
+pr:AddDropdown("PrioOn", { Text = "Jobs on", Values = { "Quest", "Boss", "Raid", "Farm" }, Multi = true, Default = { "Quest", "Raid", "Farm" }, Tooltip = "Jobs the list may run. Off jobs are skipped." })
+pr:AddInput("PrioOrder", { Text = "Order", Default = "quest,boss,raid,farm" })
+pcall(Options.PrioOrder.SetVisible, Options.PrioOrder, false) -- only here so the order is saved with the config
+local prStatus = pr:AddLabel("Now: off", true)
+function QX.prioOrder() -- the saved order, repaired: unknown keys dropped, missing jobs appended
+	local out, seen = {}, {}
+	for k in tostring(Options.PrioOrder.Value):gmatch("[^,]+") do
+		if QX.JOBS[k] and not seen[k] then seen[k] = true out[#out + 1] = k end
+	end
+	for _, k in { "quest", "boss", "raid", "farm" } do if not seen[k] then out[#out + 1] = k end end
+	return out
+end
+function QX.prioLabel()
+	local parts = {}
+	for i, k in QX.prioOrder() do parts[#parts + 1] = ("%d %s%s"):format(i, QX.JOBS[k], Options.PrioOn.Value[QX.JOBS[k]] and "" or " (off)") end
+	prOrderLabel:SetText(table.concat(parts, "  >  "))
+end
+function QX.prioMove(dir)
+	local order, pick = QX.prioOrder(), nil
+	for k, label in QX.JOBS do if label == Options.PrioPick.Value then pick = k end end
+	local i = pick and table.find(order, pick)
+	if not i or not order[i + dir] then return end
+	order[i], order[i + dir] = order[i + dir], order[i]
+	Options.PrioOrder:SetValue(table.concat(order, ","))
+	QX.prioLabel()
+end
+Options.PrioOn:OnChanged(QX.prioLabel)
+Options.PrioOrder:OnChanged(QX.prioLabel)
+QX.prioLabel()
+function QX.prioStep()
+	local now = os.clock()
+	-- hold: something is mid-way and switching its toggle off would strand it (a mission run in the instance place needs the quest hub on, the equip/evolve/pickup steps pause the farm)
+	local mission = isfile(QX.missionFile) and readfile(QX.missionFile) or ""
+	if game.PlaceId ~= OVERWORLD_PLACE or raidBusy or QX.DD.active or QX.DD.changing or now < FS.pausedUntil or mission ~= "" then
+		prStatus:SetText("Now: finishing what is running")
+		-- a job that is still "mid-way" in the overworld after 12 min is stuck (GilbertXII sat in "Raid: starting" with the lobby open): rest it for 15 min so the list moves on
+		if game.PlaceId ~= OVERWORLD_PLACE then QX.holdSince = nil return end
+		QX.holdSince = QX.holdSince or now
+		if QX.DD.active or QX.DD.changing then QX.holdSince = nil end -- Auto Dailies has its own timeouts
+		if QX.holdSince and now - QX.holdSince > 720 then
+			QX.holdSince = nil
+			for k, tn in QX.JOBTOGGLE do
+				if Toggles[tn].Value then
+					QX.idle[k] = now + 900
+					Toggles[tn]:SetValue(false)
+					log("INFO priority:", k, "has been busy for 12 min in the overworld, resting it for 15 min")
+				end
+			end
+			raidBusy = false
+			FS.pausedUntil = 0
+		end
+		return
+	end
+	QX.holdSince = nil
+	local pick
+	for _, k in QX.prioOrder() do
+		local idle = QX.idle[k] or 0
+		if k == "boss" then idle = math.max(idle, bossBlockedUntil) end
+		if Options.PrioOn.Value[QX.JOBS[k]] and idle < now then pick = k break end
+	end
+	if not pick then prStatus:SetText("Now: nothing to do") return end
+	for _, k in { "raid", "boss", "quest", "farm" } do
+		local t = Toggles[QX.JOBTOGGLE[k]]
+		if k ~= pick and t.Value then t:SetValue(false) end
+	end
+	for _, n in { "SmartFarm", "AutoSideQuest" } do if Toggles[n].Value then Toggles[n]:SetValue(false) end end
+	local t = Toggles[QX.JOBTOGGLE[pick]]
+	if not t.Value then
+		t:SetValue(true)
+		log("INFO priority: running", pick)
+	end
+	prStatus:SetText("Now: " .. QX.JOBS[pick])
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.AutoPriority.Value then
+			local ok, err = xpcall(QX.prioStep, debug.traceback)
+			if not ok then log("ERROR priority", err) task.wait(3) end
+		end
+		task.wait(4)
+	end
+end)
+end
 
 -- ===== AUTO UNLOCK BANNERS =====
 -- Unlocks every world's summon banner that can be unlocked (free: the game's own prompt says "It's free!"). Rule (BannerRules.canUnlock, 2026-11-30): the banner is
