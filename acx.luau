@@ -921,6 +921,79 @@ task.spawn(function()
 	end
 end)
 
+-- ===== RAID SHOP =====
+-- The Raid Merchant (Config.MerchantCatalog "RaidMerchant", paid in raid medals) is bought exactly as ClientMerchantService does:
+-- Network.PurchaseMerchantOffer:InvokeServer("RaidMerchant", offerIndex, quantity), after the client-side checks (world unlocked, weekly limit left, enough
+-- medals, quantity a multiple of the pack size, at most 99 packs). Live offers 2026-12-01: 1 trait_tokens 10, 2 secret_fruit 500 (5/week), 3 luck_booster 100,
+-- 4 shiny_token 1000 (3/week, needs the City world); the offers are always read from the live catalog.
+local SHOP_ID = "RaidMerchant"
+local shopLabel = {} -- dropdown text -> item id
+local shopValues = {}
+do
+	local ok, offers = pcall(function() return require(game:GetService("ReplicatedStorage").Config.MerchantCatalog).get(SHOP_ID).offers end)
+	if not ok then log("ERROR raid shop catalog", offers) offers = {} end
+	for _, o in offers do
+		local name = o.itemId:gsub("_", " "):gsub("(%a)(%w*)", function(a, b) return a:upper() .. b end)
+		local text = ("%s (%d medals%s)"):format(name, o.price, o.weeklyLimit and (", " .. o.weeklyLimit .. "/week") or "")
+		shopValues[#shopValues + 1] = text
+		shopLabel[text] = o.itemId
+	end
+end
+local shopBox = Tabs.Raid:AddLeftGroupbox("Raid Shop", "shopping-cart")
+shopBox:AddToggle("AutoBuyRaidShop", { Text = "Auto Buy Raid Shop", Default = false, Tooltip = "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first." })
+shopBox:AddDropdown("RaidShopItems", { Text = "Items to buy", Values = shopValues, Multi = true, Default = {}, Tooltip = "Nothing is bought until you pick at least one item." })
+local shopBlocked = {} -- item id -> os.clock() until which a refused offer is left alone (never hammer the server)
+task.spawn(function()
+	while alive do
+		if Toggles.AutoBuyRaidShop.Value then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not g.N then return end
+				local chosen = {}
+				for label in Options.RaidShopItems.Value do if shopLabel[label] then chosen[shopLabel[label]] = true end end
+				if next(chosen) == nil then return end
+				local RS = game:GetService("ReplicatedStorage")
+				local F = require(RS.Packages.Fusion)
+				local Data = require(RS.Client.services.ClientDataService).Fusion
+				local MC = require(RS.Config.MerchantCatalog)
+				local week = require(RS.Config.Quests).dailyWeekOf(workspace:GetServerTimeNow())
+				fixIdentity()
+				local shop = MC.get(SHOP_ID)
+				local medals = (F.peek(Data.Items) or {})[shop.currencyId] or 0
+				local buys, cleared = F.peek(Data.MerchantWeeklyBuys) or {}, F.peek(Data.ClearedBosses)
+				local order = {}
+				for i, o in shop.offers do if chosen[o.itemId] then order[#order + 1] = i end end
+				table.sort(order, function(a, b) -- weekly-limited offers first, so the unlimited ones cannot eat their medals
+					local la, lb = shop.offers[a].weeklyLimit ~= nil, shop.offers[b].weeklyLimit ~= nil
+					if la ~= lb then return la end
+					return a < b
+				end)
+				for _, i in order do
+					local o = shop.offers[i]
+					if (shopBlocked[o.itemId] or 0) > os.clock() or not MC.isOfferUnlocked(o, cleared) then continue end
+					local pack = MC.getPackSize(o)
+					local left = MC.weeklyLeft(o, buys[MC.weeklyKey(SHOP_ID, o.itemId)], week)
+					local packs = math.min(math.floor(medals / o.price), left and left // pack or 99, 99)
+					if packs < 1 then continue end
+					local qty = packs * pack
+					local price = MC.getTotalPrice(o, qty)
+					local sok, res = pcall(g.N.PurchaseMerchantOffer.InvokeServer, g.N.PurchaseMerchantOffer, SHOP_ID, i, qty)
+					if sok and res == true then
+						medals -= price
+						log("INFO raid shop bought", o.itemId, "x" .. qty, "for", price, "medals left", medals)
+					else
+						shopBlocked[o.itemId] = os.clock() + 600
+						log("ERROR raid shop refused", o.itemId, "x" .. qty, "ok", tostring(sok), "result", tostring(res), "- waiting 10 min")
+					end
+					task.wait(1)
+				end
+			end, debug.traceback)
+			if not ok then log("ERROR raid shop", err) task.wait(30) end
+		end
+		task.wait(20)
+	end
+end)
+
 -- ===== DISCORD WEBHOOK =====
 -- Posts an embed after every raid and boss, in the style of the Anime Adventures hub report: author line, "Victory - <title>", a stats line, Rewards/Drops from the
 -- AwardDrops remote, Balances, footer. The URL is typed by the player into the box below and is saved only in the per-account settings in the executor workspace;
@@ -1133,18 +1206,26 @@ local function claimChests(g) -- returns how many chests were handled (opened, o
 			g.N.OpenChest:FireServer(id)
 		elseif id then
 			local keys = g.Data and (g.Data:get("Items") or {})[keyItem] or 0
-			if Toggles.OpenBigChest.Value and keys > 0 then
+			-- the daily free chest: the server lists our UserId in the chest's LockFreeUserIds attribute (Shared/ChestClaimants.mayClaim, the game's own check)
+			-- and OpenChest then spends no key (WeeklyChallengeRewards.chestOpener prefers "free"). Without it the results screen says "Your Big Chest is waiting".
+			-- UNVERIFIED live: the attribute value on a real free chest, so it is logged below.
+			local freeAttr = c:GetAttribute("LockFreeUserIds")
+			local free = type(freeAttr) == "string" and table.find(string.split(freeAttr, ","), tostring(LP.UserId)) ~= nil
+			if free then
+				log("INFO chest opened (big, free)", id, "free", freeAttr)
+				g.N.OpenChest:FireServer(id)
+			elseif Toggles.OpenBigChest.Value and keys > 0 then
 				log("INFO chest opened (big)", id, keyItem, "keys", keys)
 				g.N.OpenChest:FireServer(id)
 			else
-				log("INFO big chest left closed", "toggle", tostring(Toggles.OpenBigChest.Value), "keys", keys)
+				log("INFO big chest left closed", "toggle", tostring(Toggles.OpenBigChest.Value), "keys", keys, "free", tostring(freeAttr))
 			end
 		end
 	end
 	return handled
 end
 local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
-ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid. It costs one raid key. Off: only the free chest is opened." })
+ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid with a raid key. The daily free big chest is always opened." })
 ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
 -- every raid the game has (RaidRun.getBaseIds), shown by name; the daily offer decides which of them are open today
 local RAID_NAMES, RAID_ID = {}, {}
