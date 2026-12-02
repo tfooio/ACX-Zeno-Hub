@@ -1629,7 +1629,9 @@ end
 task.spawn(function()
 	waitReady()
 	while alive do
-		if Toggles.AutoBoss.Value then
+		-- Also finish a boss/raid results screen when no raid feature is on but the hub is farming (a daily gave Auto Boss back, then one more fight ended with nobody to press Return: stuck 7 h, 2026-12-02)
+		local orphan = game.PlaceId == RAID_PLACE and bossOutcome ~= nil and not Toggles.AutoRaid.Value and (Toggles.SmartFarm.Value or Toggles.AutoFarm.Value or Toggles.AutoDailies.Value or Toggles.AutoQuest.Value)
+		if Toggles.AutoBoss.Value or orphan then
 			bossHold = game.PlaceId == OVERWORLD_PLACE
 			raidBusy = bossHold
 			local ok, err = xpcall(bossStep, debug.traceback)
