@@ -32,6 +32,14 @@ if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old co
 local REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/67c9cde7647456d60eec215257e938fbbe8688be/"
 local ROOT = "AnimeChampionsX"
 local QX = { flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt", stats = {}, cards = {} } -- helpers in one table: the main chunk is at Luau's 200-local limit
+-- card counters survive place changes (the hub reloads in every new place) and reset each day, per account
+QX.statsFile = ROOT .. "/stats_" .. LP.UserId .. ".json"
+do
+	local day = os.date("%Y-%m-%d")
+	local ok, t = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(QX.statsFile)) end)
+	if ok and type(t) == "table" and t.day == day then QX.stats = t end
+	QX.stats.day = day
+end
 local CACHE = ROOT .. "/Cache"
 -- Read the saved config's raw JSON now, before any feature below builds its dropdowns, and fill pendingRestore from it. Doing this later (found 2026-11-30: it sat in
 -- the Settings section, near the end of the file) was too late for RaidTier: that dropdown's one-time setup runs earlier in the script and had already finished its
@@ -303,7 +311,10 @@ function QX.count(msg)
 	elseif msg:find("^INFO daily end ") then k = "dailies"
 	elseif msg:find("^INFO banner unlock ") and msg:find("unlocked true") then k = "banners"
 	end
-	if k then st[k] = (st[k] or 0) + 1 end
+	if k then
+		st[k] = (st[k] or 0) + 1
+		pcall(writefile, QX.statsFile, game:GetService("HttpService"):JSONEncode(st))
+	end
 end
 function QX.setLabel(label, text)
 	local idBefore = getthreadidentity and getthreadidentity() or "?"
