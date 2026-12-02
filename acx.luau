@@ -2204,9 +2204,24 @@ local function questMissionStart(g, RS, Q, QL, qid, obj, ctx)
 end
 local function questInstanceStep()
 	local id, t = (isfile(questMissionFile) and readfile(questMissionFile) or ""):match("^(%S+) (%d+)$")
-	if not id or os.time() - tonumber(t) > 1800 then return end
+	if not id or os.time() - tonumber(t) > 7200 then return end
 	FS.need()
-	if not lastOutcome then return end
+	if not lastOutcome then
+		-- An escort or defence the team cannot finish has no timer: GilbertXII sat 55 min in "The Dig" ("Get the Treasure Hunter to the X!", two units knocked out) and, with the old
+		-- 30 min cut-off, then did nothing at all. After 10 min the run is given up like the game's Forfeit button does (ClientTeleportTransitionService.Depart kind "leave" sends
+		-- MatchResults_LeaveRun, verified live 2026-12-02) and counts as a loss, so the 2-losses-in-30-min back-off applies.
+		if os.time() - tonumber(t) > 600 then
+			local RS = game:GetService("ReplicatedStorage")
+			local g = bind()
+			if require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientMatchResultsService).CanLeaveMatch) then
+				log("INFO quest mission", id, "not finished in 10 min, forfeiting")
+				questAddLoss(id)
+				pcall(writefile, questMissionFile, "")
+				require(RS.Client.services.ClientTeleportTransitionService).Depart({ kind = "leave", send = function(tok) g.N.MatchResults_LeaveRun:FireServer(tok) end, onRefused = function() end })
+			end
+		end
+		return
+	end
 	local outcome = lastOutcome
 	lastOutcome = nil
 	log("INFO quest mission result", id, outcome)
@@ -2270,6 +2285,10 @@ end
 local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
 	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
+	do -- a mission file still here 15 min after it was written is left over from a run that ended some other way (forfeit, disconnect): the next instance must not be mistaken for it
+		local mid, mt = (isfile(questMissionFile) and readfile(questMissionFile) or ""):match("^(%S+) (%d+)$")
+		if mid and os.time() - tonumber(mt) > 900 then pcall(writefile, questMissionFile, "") end
+	end
 	local g = bind()
 	if not (g.N and g.Data) then return end
 	questWant = nil -- set again below when the quest in hand needs a particular enemy
