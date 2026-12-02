@@ -1582,6 +1582,18 @@ end
 local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
 local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fallback: two losses in a row stop its boss attempts for 10 min while it levels up
 local questBossKill -- { qid, world, target } while Auto Quest repeats a world boss for a "kill <boss> N times" step
+local QX = { flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt" } -- Auto Quest helpers in one table: the main chunk is at Luau's 200-local limit
+-- The hub reloads in every new place, but the saved Auto Boss toggle comes back ON: without this "Auto Quest started the boss" was lost, the boss of an already cleared world
+-- kept running and its walk to the gate blocked the farm (GilbertXII 2026-12-02, "boss could not reach the gate" every 78 s). Written when Auto Quest starts the boss, cleared when it stops.
+function QX.markBoss(mode, qid, world, target)
+	pcall(writefile, QX.bossFile, mode and ("%s %s %s %d %d"):format(mode, qid, world, target, os.time()) or "")
+end
+do
+	local mode, qid, world, target, t = (isfile(QX.bossFile) and readfile(QX.bossFile) or ""):match("^(%S+) (%S+) (%S+) (%d+) (%d+)$")
+	if mode and os.time() - tonumber(t) < 3600 then
+		if mode == "frontier" then questStartedBoss = true else questBossKill = { qid = qid, world = world, target = tonumber(target) } end
+	end
+end
 local function bossStep()
 	local g = bind()
 	if not (g.N and g.world and g.C and g.TU) then return end
@@ -1674,6 +1686,7 @@ end)
 -- A kill/event quest whose counter does not move for 6 min is skipped for 30 min.
 local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
 qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
+qa:AddToggle("QuestBosses", { Text = "Fight world bosses", Default = false, Tooltip = "Off: Auto Quest only farms the enemies its quests ask for. On: when no quest is left in a world it also fights that world's boss, which opens the next world, and repeats a boss for a 'defeat the boss N times' step." })
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
 qa:AddToggle("AutoSideQuest", { Text = "Auto Side Quest", Default = false, Tooltip = "Does the quest lines that are not a world's main line (earlier world first), with the same steps as Auto Quest. Quests that need a game pass are skipped. Turns Auto Quest, Auto Raid and Auto Boss off." })
 Toggles.AutoSideQuest:OnChanged(function()
@@ -2206,7 +2219,6 @@ local function questInstanceStep()
 end
 -- "Evolve a champion" (stat TotalEvolutions): evolves the champion that is cheapest to lose among those whose recipe (EvolveRules.recipeFor: items + gold) the account can pay.
 -- The evolved unit keeps its level but loses its stars, so unequipped, non-shiny, unstarred, lowest level goes first. Returns ok, reason.
-local QX = { flagSince = {} } -- Auto Quest helpers in one table: the main chunk is at Luau's 200-local limit
 function QX.evolveOnce()
 	if game.PlaceId ~= OVERWORLD_PLACE then return false, "not in the overworld" end
 	local g = bind()
@@ -2272,14 +2284,22 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 	end
 	if not side and questStartedBoss and (not frontier or cleared[Options.BossWorld.Value]) then
 		questStartedBoss = false
+		QX.markBoss()
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
 		log("INFO quest: boss cleared, moving on", tostring(Options.BossWorld.Value), "next", tostring(frontier))
+	end
+	-- Auto Quest owns Auto Boss while it is on (its tooltip says it turns Auto Boss off). A leftover Auto Boss on a boss that is already cleared (the quest-started flag lost to a place change,
+	-- or an old save) would walk to a gate it cannot reach and hold the farm for good, so it is switched off here.
+	if not side and not questStartedBoss and not questBossKill and Toggles.AutoBoss.Value and cleared[Options.BossWorld.Value] then
+		Toggles.AutoBoss:SetValue(false)
+		log("INFO quest: Auto Boss was left on for the cleared", tostring(Options.BossWorld.Value), "boss, switched off")
 	end
 	if questBossKill then -- repeating a world boss for a kill step: stop when the count is reached, the step is gone, or Auto Boss was switched off (a lost fight, or the owner)
 		local k, sum = questBossKill, 0
 		for _, n in (ctx.questProgress[k.qid] or {}).counts or {} do sum += n end
 		if not Toggles.AutoBoss.Value or sum >= k.target or QL.getQuestState(k.qid, ctx) ~= "in_progress" then
 			questBossKill = nil
+			QX.markBoss()
 			if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
 			if sum < k.target then questSkip[k.qid] = now + 600 end
 			log("INFO quest: boss kills stop", k.qid, sum .. "/" .. k.target)
@@ -2454,7 +2474,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 								end
 								return
 							end
-						elseif obj and obj.kind == "kill" and obj.enemyId and QX.bossWorldOf(g, RS, obj.enemyId) then
+						elseif obj and obj.kind == "kill" and obj.enemyId and Toggles.QuestBosses.Value and QX.bossWorldOf(g, RS, obj.enemyId) then
 							local bw = QX.bossWorldOf(g, RS, obj.enemyId)
 							local def = require(RS.Config.Repairs).forBossGate(bw)
 							if not cleared[bw] or (def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id)) then
@@ -2466,6 +2486,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 								Options.BossWorld:SetValue(bw)
 								Toggles.AutoBoss:SetValue(true)
 								questBossKill = { qid = qid, world = bw, target = obj.target or 1 }
+								QX.markBoss("kill", qid, bw, obj.target or 1)
 								log("INFO quest: fighting the", bw, "boss for", qid)
 								setBit("raid", "Quest: fighting the " .. bw .. " boss")
 								return
@@ -2516,7 +2537,9 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		end
 	end
 	if side then setBit("raid", "Side quests: nothing left that can run now") return end
-	if frontier then -- no quest left that can run: the frontier world's boss opens the next world
+	if frontier and not Toggles.QuestBosses.Value then
+		setBit("raid", ("Quest: nothing left to farm here. The %s boss opens the next world (turn on Fight world bosses)"):format(frontier))
+	elseif frontier then -- no quest left that can run: the frontier world's boss opens the next world
 		-- The boss gate must be repaired first (Config/Repairs: alien 1,000, pirate 4,000, ninja 300,000, city 3,000,000, ant 12,000,000 gold; Repairs.forBossGate(world),
 		-- RepairRules.isRepaired(data.Repaired, id), Network.RepairObject:InvokeServer(id)). That spends gold, so it only happens when "Pay for boss portals" is on.
 		if bossRetryAt > now then -- lost the boss twice: farm (kills give xp and gold) until the retry time; Auto Feed levels the units picked on the Units tab
@@ -2553,6 +2576,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		if not Toggles.AutoBoss.Value then
 			Options.BossWorld:SetValue(frontier)
 			questStartedBoss = true
+			QX.markBoss("frontier", "-", frontier, 0)
 			Toggles.AutoBoss:SetValue(true)
 			log("INFO quest: starting the boss of", frontier)
 		end
