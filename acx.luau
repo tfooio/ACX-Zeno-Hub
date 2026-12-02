@@ -2204,18 +2204,56 @@ local function questInstanceStep()
 	pcall(writefile, questMissionFile, "")
 	g.N.MatchResults_SetVote:FireServer("lobby", 1)
 end
-local bossWorldCache
+-- "Evolve a champion" (stat TotalEvolutions): evolves the champion that is cheapest to lose among those whose recipe (EvolveRules.recipeFor: items + gold) the account can pay.
+-- The evolved unit keeps its level but loses its stars, so unequipped, non-shiny, unstarred, lowest level goes first. Returns ok, reason.
+local QX = { flagSince = {} } -- Auto Quest helpers in one table: the main chunk is at Luau's 200-local limit
+function QX.evolveOnce()
+	if game.PlaceId ~= OVERWORLD_PLACE then return false, "not in the overworld" end
+	local g = bind()
+	if not (g.Data:get("Repaired") or {}).evolve_machine then return false, "the Evolution Machine is not repaired" end
+	local ER = require(game:GetService("ReplicatedStorage").Shared.EvolveRules)
+	local champs, items = g.Data:get("Champions") or {}, g.Data:get("Items") or {}
+	local equipped = {}
+	for _, u in g.Data:get("EquippedChampions") or {} do equipped[u] = true end
+	local pick, pickScore, pickTo
+	for uid, c in champs do
+		local ok, r = pcall(ER.recipeFor, c.id)
+		if ok and r then
+			local can = true
+			for _, req in r.requirements do if (items[req.item_id] or 0) < req.amount then can = false break end end
+			if can then
+				local score = (equipped[uid] and 1e6 or 0) + (c.shiny and 1e5 or 0) + (c.stars or 0) * 1e3 + g.LC.resolve(c).level
+				if not pickScore or score < pickScore then pick, pickScore, pickTo = uid, score, r.to end
+			end
+		end
+	end
+	if not pick then return false, "no champion can evolve with the items owned" end
+	-- the server answers { success = false, reason = "Can't evolve in combat" } (seen 2026-12-02): stop the farm and call the team back first, like the equip step, and retry
+	FS.pause()
+	g.N.RetreatUnits:FireServer()
+	local ok, res, why, done
+	for _ = 1, 10 do
+		task.wait(1.5)
+		ok, res = pcall(g.N.EvolveChampion.InvokeServer, g.N.EvolveChampion, pick)
+		why = type(res) == "table" and tostring(res.reason or res.success) or tostring(res)
+		done = ok and (res == true or (type(res) == "table" and res.success == true))
+		if done or not tostring(why):find("combat") then break end
+		g.N.RetreatUnits:FireServer()
+	end
+	FS.pausedUntil = 0
+	return done, ("%s #%s -> %s: %s"):format(tostring(champs[pick].id), pick:sub(-4), pickTo, why)
+end
 -- "kill curse_king 3 times": a Boss-class enemy that is a world boss's featured enemy is only ever fought in that world's boss fight (Config/Bosses/<world>.featuredEnemyId).
-local function bossWorldOf(g, RS, enemyId)
-	if not bossWorldCache then
-		bossWorldCache = {}
+function QX.bossWorldOf(g, RS, enemyId)
+	if not QX.bossWorld then
+		QX.bossWorld = {}
 		for _, m in RS.Config.Bosses:GetChildren() do
 			local ok, cfg = pcall(require, m)
-			if ok and type(cfg) == "table" and cfg.featuredEnemyId then bossWorldCache[cfg.featuredEnemyId] = m.Name end
+			if ok and type(cfg) == "table" and cfg.featuredEnemyId then QX.bossWorld[cfg.featuredEnemyId] = m.Name end
 		end
 	end
 	local ok, def = pcall(g.CD.get, enemyId) -- get() throws for an id the game does not know
-	return ok and def and def.class == "Boss" and bossWorldCache[enemyId] or nil
+	return ok and def and def.class == "Boss" and QX.bossWorld[enemyId] or nil
 end
 local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
 	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
@@ -2383,8 +2421,41 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 							if not ok then questSkip[qid] = now + 600 end
 							setBit("raid", "Quest: equip step " .. qid)
 							return
-						elseif obj and obj.kind == "kill" and obj.enemyId and bossWorldOf(g, RS, obj.enemyId) then
-							local bw = bossWorldOf(g, RS, obj.enemyId)
+						elseif obj and obj.kind == "stat" and obj.stat == "TotalEvolutions" then
+							local ok, why = QX.evolveOnce()
+							log("INFO quest evolve", qid, tostring(ok), tostring(why))
+							questSkip[qid] = now + (ok and 15 or 600)
+							setBit("raid", "Quest: evolving a champion")
+							return
+						elseif obj and obj.kind == "flag" then
+							-- "Break the Veil Vessel": the flag is granted by beating a camp (OverworldMode.getFlagCamp(flagId) = world, campId). The camp's marker is tagged
+							-- OverworldCampMarker with CampId; the farm is aimed at the packs around it, like the guards of a quest item.
+							local OM = require(RS.Config.OverworldMode)
+							local campWorld, campId = OM.getFlagCamp(obj.flagId)
+							QX.flagSince[qid] = QX.flagSince[qid] or now
+							if not campWorld then
+								log("INFO quest flag has no camp, skipping", qid, tostring(obj.flagId))
+								questSkip[qid] = now + 1800
+							elseif now - QX.flagSince[qid] > 420 then
+								log("INFO quest flag camp not beaten in 7 min, skipping", qid, tostring(campId))
+								questSkip[qid], QX.flagSince[qid] = now + 1800, nil
+							else
+								questGoWorld(g, campWorld)
+								local marker
+								for _, inst in game:GetService("CollectionService"):GetTagged(OM.CampMarkerTag) do
+									if inst:GetAttribute(OM.CampIdAttribute) == campId then marker = inst break end
+								end
+								if marker then
+									questWant = { near = marker:IsA("BasePart") and marker.Position or marker:GetPivot().Position, radius = 60 }
+									FS.need()
+									setBit("raid", ("Quest: breaking the %s camp%s"):format(tostring(campId), marker:GetAttribute(OM.CampStandingAttribute) and "" or " (waiting for it to respawn)"))
+								else
+									setBit("raid", "Quest: looking for the " .. tostring(campId) .. " camp")
+								end
+								return
+							end
+						elseif obj and obj.kind == "kill" and obj.enemyId and QX.bossWorldOf(g, RS, obj.enemyId) then
+							local bw = QX.bossWorldOf(g, RS, obj.enemyId)
 							local def = require(RS.Config.Repairs).forBossGate(bw)
 							if not cleared[bw] or (def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id)) then
 								log("INFO quest boss kill needs the", bw, "boss cleared and its portal repaired, skipping", qid)
