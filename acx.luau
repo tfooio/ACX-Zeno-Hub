@@ -1619,6 +1619,7 @@ local function bossStep()
 			task.wait(0.4)
 		end
 		if flatDist(pos, root.Position) > 25 then log("ERROR boss could not reach the gate, distance", math.floor(flatDist(pos, root.Position))) bossBlockedUntil = os.clock() + 60 return end
+		if not Toggles.AutoBoss.Value then raidBusy = false return end -- switched off while we walked (a finished daily gave it back): do not start one more fight
 		local ok, res = pcall(g.N.ChallengeBoss.InvokeServer, g.N.ChallengeBoss, world)
 		log("INFO boss challenge", world, tostring(ok), tostring(res))
 		if not (ok and res) then bossBlockedUntil = os.clock() + 120 return end
