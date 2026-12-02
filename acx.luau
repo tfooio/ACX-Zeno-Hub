@@ -774,6 +774,29 @@ local function feedStep(autoUnits, hard)
 	end
 	return false
 end
+-- Auto Quest "Level up a champion with fruit" (event champion_fed): one fruit to the lowest-level champion under the cap, so a benched unit takes it and the team is left alone.
+-- Returns ok, reason.
+local function questFeedOnce()
+	if game.PlaceId ~= OVERWORLD_PLACE then return false, "not in the overworld" end
+	local g = bind()
+	local champs, items = g.Data:get("Champions") or {}, g.Data:get("Items") or {}
+	local cap = g.CLC.forCleared(g.Data:get("ClearedBosses"))
+	local pick, pickLevel
+	for uid, c in champs do
+		local lv = g.LC.resolve(c).level
+		if lv < cap and (not pickLevel or lv < pickLevel) then pick, pickLevel = uid, lv end
+	end
+	if not pick then return false, "no champion under the level cap" end
+	local fruit = {}
+	for id, n in items do
+		if n > 0 and g.ID.getFood(id) and not g.ID.getLevelUp(id) and g.CFC.canUseFood(champs[pick], id, cap) then fruit[#fruit + 1] = id end
+	end
+	table.sort(fruit, function(a, b) return g.ID.getFood(a).maxLevel < g.ID.getFood(b).maxLevel end)
+	if not fruit[1] then return false, "no usable fruit" end
+	local ok, res = pcall(g.N.FeedChampion.InvokeServer, g.N.FeedChampion, pick, { [fruit[1]] = 1 })
+	if ok and type(res) == "table" then return res.success == true, res.reason end
+	return false, res
+end
 task.spawn(function()
 	waitReady()
 	local lastList = 0
@@ -2010,6 +2033,7 @@ end
 
 local QUEST_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local questSkip, questWatch, questLogged = {}, {}, {} -- questId -> os.clock() to skip until / { sum, since } / true once logged
+local NO_FARM_EVENT = { weekly_challenge_win = true } -- farming never fills these, so they are skipped at once instead of after 6 min
 local SUPPORTED_KILL = { kill = true, event = true, collect = true, stat = true } -- stat (e.g. total kills) fills up by farming -- collect = the item drops from kills of obj.from (water_shinobi 30%, pity after 4), so it is farmed like a kill
 -- Accept was refused (res false) from another world on 2026-11-30 (pirate_captain / ninja_exile while standing in a different world) but worked from inside the giver's world,
 -- so go to the giver's world first. Overworld_Travel is the same call the boss farm uses.
@@ -2293,6 +2317,12 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 							questSkip[qid] = now + 30
 							setBit("raid", "Quest: meeting " .. tostring(obj.npcId))
 							return
+						elseif obj and obj.kind == "event" and obj.event == "champion_fed" then
+							local ok, why = questFeedOnce()
+							log("INFO quest feed", qid, tostring(ok), tostring(why))
+							questSkip[qid] = now + (ok and 15 or 120)
+							setBit("raid", "Quest: feeding a champion")
+							return
 						elseif obj and obj.kind == "find" then
 							local where = Q.worldOf(qid) or w
 							questGoWorld(g, where)
@@ -2326,7 +2356,7 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 							if not ok then questSkip[qid] = now + 600 end
 							setBit("raid", "Quest: equip step " .. qid)
 							return
-						elseif obj and SUPPORTED_KILL[obj.kind] then
+						elseif obj and SUPPORTED_KILL[obj.kind] and not (obj.kind == "event" and NO_FARM_EVENT[obj.event]) then
 							local sum = 0
 							for _, n in (ctx.questProgress[qid] or {}).counts or {} do sum += n end
 							local watch = questWatch[qid]
