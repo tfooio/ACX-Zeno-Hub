@@ -131,11 +131,11 @@ local function tp(cf)
 end
 
 -- Target priority over any candidate list: { { hp = number, pos = Vector3, ref = any }, ... }. Ties go to the earlier entry.
-local PRIORITIES = { "Nearest", "Lowest HP", "Highest HP" }
+local PRIORITIES = { "Nearest", "Lowest HP", "Highest HP", "Biggest Group" }
 local function pickTarget(list, mode, from)
 	local best, bestKey
 	for _, t in list do
-		local key = mode == "Lowest HP" and t.hp or mode == "Highest HP" and -t.hp or (t.pos - from).Magnitude
+		local key = mode == "Lowest HP" and t.hp or mode == "Highest HP" and -t.hp or mode == "Biggest Group" and -(t.n or 1) or (t.pos - from).Magnitude
 		if not bestKey or key < bestKey then best, bestKey = t, key end
 	end
 	return best
@@ -155,6 +155,7 @@ do -- self-check, runs on every load
 	assert(pickTarget(L, "Nearest", Vector3.zero).hp == 50)
 	assert(pickTarget(L, "Lowest HP", Vector3.zero).hp == 10)
 	assert(pickTarget(L, "Highest HP", Vector3.zero).hp == 90)
+	assert(pickTarget({ { hp = 1, n = 2, pos = Vector3.zero }, { hp = 1, n = 5, pos = Vector3.zero } }, "Biggest Group", Vector3.zero).n == 5)
 	assert(pickTarget({}, "Nearest", Vector3.zero) == nil)
 	local A, B = { hp = 1, pos = Vector3.new(10, 0, 0), ref = "A" }, { hp = 1, pos = Vector3.new(5, 0, 0), ref = "B" }
 	local yes = function() return true end
@@ -322,6 +323,35 @@ function QX.setLabel(label, text)
 	local ok, err = xpcall(label.SetText, debug.traceback, label, text)
 	if not ok then log("ERROR card label", idBefore, err) end
 end
+QX.enemies, QX.enemyId = {}, {}
+function QX.refreshEnemies() -- the Enemies picker lists the enemies Auto Farm has seen; a saved pick is applied once its enemy shows up (same idea as the Feed lists)
+	local g = QX.bind()
+	local labels, map = {}, {}
+	for id in QX.enemies do
+		local label = id
+		if g.CD then
+			local ok, def = pcall(g.CD.get, id)
+			if ok and def and def.displayName then label = def.displayName end
+		end
+		if map[label] then label ..= " (" .. id .. ")" end
+		map[label] = id
+		labels[#labels + 1] = label
+	end
+	table.sort(labels)
+	local key = table.concat(labels, ",")
+	if key == QX.enemyKey then return end
+	QX.enemyKey, QX.enemyId = key, map
+	local keep = {}
+	for k, on in Options.FarmEnemies.Value do if on and map[k] then keep[k] = true end end
+	local want = pendingRestore.FarmEnemies
+	if type(want) == "table" then
+		local any = false
+		for k, on in want do if on and map[k] then keep[k], any = true, true end end
+		if any then pendingRestore.FarmEnemies = nil end
+	end
+	Options.FarmEnemies:SetValues(labels)
+	Options.FarmEnemies:SetValue(keep)
+end
 function QX.refreshCards()
 	for _, c in QX.cards do
 		local on = false
@@ -366,7 +396,9 @@ main:AddToggle("AutoFarm", {
 	Default = false,
 	Callback = function(on) if not on then setStatus("Auto Farm: off") end end,
 })
-main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1 })
+main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1, Tooltip = "Which pack to fight first. Biggest Group = the pack with the most enemies." })
+main:AddDropdown("FarmWorld", { Text = "World", Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
+main:AddDropdown("FarmEnemies", { Text = "Enemies", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Fight packs with these enemies first, the rest only when none is around. The list fills with the enemies seen in the world you are in." })
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
 
@@ -413,6 +445,7 @@ local function bind()
 	fixIdentity()
 	return G
 end
+QX.bind = bind -- helpers defined above this point reach bind() through it
 
 local function flatDist(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
 local function packsInRange(list, point, reach)
@@ -483,6 +516,8 @@ local function packMatches(g, pack, want, cen)
 		if nm then
 			if want.enemyId then
 				if nm == want.enemyId then return true end
+			elseif want.enemies then
+				if want.enemies[nm] then return true end
 			elseif want.element and g.CD then
 				local ok, def = pcall(g.CD.get, nm)
 				if ok and def and def.element == want.element then return true end
@@ -500,6 +535,24 @@ local function farmStep()
 	local me
 	for i, v in g.world:query(g.C.Player) do if v == LP then me = i break end end
 	if not me then return end
+	-- Farm tab "Enemies" and "World" (modelled on BigFroot's Auto Farm, owner 2026-12-02): only plain Auto Farm uses them; Smart Farm and the quest/boss/raid jobs pick their own
+	QX.farmWant = nil
+	local plain = Toggles.AutoFarm.Value and not Toggles.SmartFarm.Value
+	local picked = plain and Options.FarmEnemies.Value
+	if picked and next(picked) then
+		local ids = {}
+		for label, on in picked do if on then ids[QX.enemyId[label] or label] = true end end
+		if next(ids) then QX.farmWant = { enemies = ids } end
+	end
+	local fw = Options.FarmWorld.Value
+	if plain and fw ~= "Current World" and game.PlaceId == OVERWORLD_PLACE and os.clock() >= FS.needUntil and os.clock() >= (QX.worldTryAt or 0)
+		and LP:GetAttribute(require(game:GetService("ReplicatedStorage").Config.OverworldMode).CurrentWorldAttribute) ~= fw then
+		QX.worldTryAt = os.clock() + 20
+		local okw, errw = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, fw)
+		log("INFO farm world", fw, tostring(okw), tostring(errw))
+		task.wait(4)
+		return
+	end
 	local up, down = teamState(g, me)
 	-- Overworld only: in a raid/boss/stage instance fallen units do not come back, so retreating there froze the last unit alive (Killua, 2026-12-01).
 	if game.PlaceId == OVERWORLD_PLACE and down > 0 and down >= up then -- most of the team is down: call them back and let them recover instead of feeding them to the next pack
@@ -517,15 +570,20 @@ local function farmStep()
 				seen[pack] = true
 				local cen = g.Packs.activeCentroid(pack)
 				if cen then
-					local hp = 0
-					for _, m in g.Packs.activeMembers(pack) do hp += g.world:get(m, g.C.CurrentHealth) or 0 end
-					list[#list + 1] = { hp = hp, pos = cen, ref = pack, match = questWant ~= nil and packMatches(g, pack, questWant, cen) }
+					local hp, n = 0, 0
+					for _, m in g.Packs.activeMembers(pack) do
+						hp += g.world:get(m, g.C.CurrentHealth) or 0
+						n += 1
+						local mdl = g.world:get(m, g.C.CharacterModel)
+						if typeof(mdl) == "Instance" then QX.enemies[mdl.Name] = true end -- feeds the Enemies picker
+					end
+					list[#list + 1] = { hp = hp, n = n, pos = cen, ref = pack, match = (questWant ~= nil and packMatches(g, pack, questWant, cen)) or (QX.farmWant ~= nil and packMatches(g, pack, QX.farmWant, cen)) }
 				end
 			end
 		end
 	end
 	questWantMatched = false
-	if questWant then
+	if questWant or QX.farmWant then
 		local wanted = {}
 		for _, c in list do if c.match then wanted[#wanted + 1] = c end end
 		questWantMatched = #wanted > 0
@@ -552,7 +610,7 @@ local function farmStep()
 	end)
 	if (t and t.ref) ~= curPack then
 		curPack = t and t.ref
-		if t then log(("INFO target hp=%d dist=%d packs=%d mode=%s"):format(t.hp, flatDist(t.pos, root.Position), #list, FS.priority())) end
+		if t then log(("INFO target hp=%d dist=%d packs=%d mode=%s%s"):format(t.hp, flatDist(t.pos, root.Position), #list, FS.priority(), QX.farmWant and (questWantMatched and " want=match" or " want=none") or "")) end
 	end
 	if t then
 		local inRange = flatDist(t.pos, root.Position) <= reach
@@ -2804,6 +2862,11 @@ task.spawn(function()
 	while alive do
 		local ok, err = xpcall(QX.refreshCards, debug.traceback)
 		if not ok then log("ERROR card status", err) task.wait(5) end
+		if os.clock() - (QX.enemiesAt or 0) > 15 then
+			QX.enemiesAt = os.clock()
+			local oke, erre = xpcall(QX.refreshEnemies, debug.traceback)
+			if not oke then log("ERROR enemies list", erre) end
+		end
 		task.wait(1)
 	end
 end)
