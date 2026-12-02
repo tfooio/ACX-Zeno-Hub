@@ -854,14 +854,14 @@ end)
 -- Between raid stages the game offers 2-3 boon cards (RaidRun.getBoon). Priority slot 1 is preferred over slot 2, and so on; if none of
 -- the offered cards is on the list the first one is taken. The vote is followed by "ready for the next stage".
 local CARD_ITEMS = { -- default priority = this order
-	{ key = "second_wind", text = "Second Wind", icon = "heart-pulse" }, { key = "overload", text = "Overload", icon = "zap" },
-	{ key = "giant_slayer", text = "Giant Slayer", icon = "swords" }, { key = "killer_instinct", text = "Killer Instinct", icon = "crosshair" },
-	{ key = "elemental_fury", text = "Elemental Fury", icon = "flame" }, { key = "hold_the_line", text = "Hold the Line", icon = "shield" },
-	{ key = "finisher", text = "Finisher", icon = "axe" }, { key = "showdown", text = "Showdown", icon = "trophy" },
-	{ key = "shatter", text = "Shatter", icon = "hammer" }, { key = "deadeye", text = "Deadeye", icon = "target" },
-	{ key = "behind_the_shield", text = "Behind the Shield", icon = "shield-check" }, { key = "mend", text = "Mend", icon = "heart" },
-	{ key = "double_dose", text = "Double Dose", icon = "skull" }, { key = "no_respite", text = "No Respite", icon = "hourglass" },
-	{ key = "quickcast", text = "Quickcast", icon = "wand-sparkles" }, { key = "triage", text = "Triage", icon = "cross" },
+	{ key = "second_wind", text = "Second Wind", icon = "heart-pulse" }, { key = "mend", text = "Mend", icon = "heart" },
+	{ key = "triage", text = "Triage", icon = "cross" }, { key = "elemental_fury", text = "Elemental Fury", icon = "flame" },
+	{ key = "giant_slayer", text = "Giant Slayer", icon = "swords" }, { key = "overload", text = "Overload", icon = "zap" },
+	{ key = "finisher", text = "Finisher", icon = "axe" }, { key = "killer_instinct", text = "Killer Instinct", icon = "crosshair" },
+	{ key = "showdown", text = "Showdown", icon = "trophy" }, { key = "deadeye", text = "Deadeye", icon = "target" },
+	{ key = "shatter", text = "Shatter", icon = "hammer" }, { key = "behind_the_shield", text = "Behind the Shield", icon = "shield-check" },
+	{ key = "hold_the_line", text = "Hold the Line", icon = "shield" }, { key = "double_dose", text = "Double Dose", icon = "skull" },
+	{ key = "no_respite", text = "No Respite", icon = "hourglass" }, { key = "quickcast", text = "Quickcast", icon = "wand-sparkles" },
 	{ key = "grievous_wounds", text = "Grievous Wounds", icon = "heart-crack" }, { key = "antidote", text = "Antidote", icon = "syringe" },
 	{ key = "steady_footing", text = "Steady Footing", icon = "footprints" },
 }
