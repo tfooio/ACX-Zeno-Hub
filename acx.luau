@@ -1564,7 +1564,18 @@ task.spawn(function()
 					local Lobby = require(RS.Client.services.ClientLobbyService)
 					local room = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
 					-- a room we are ready in is about to teleport; an unready one (seen 2026-11-30: curse_city tier 3, state "selecting", stuck 10 min) needs the start sent again
-					if room ~= nil and table.find(room.readyUserIds or {}, LP.UserId) then return end
+					if room ~= nil and table.find(room.readyUserIds or {}, LP.UserId) then
+						-- ready, so the teleport should come within ~20 s; if it does not (seen on GilbertXII 2026-12-02: the lobby sat open for minutes) leave the room and start again
+						QX.readySince = QX.readySince or os.clock()
+						if os.clock() - QX.readySince > 60 then
+							log("INFO raid room has been ready for 60 s without a teleport, leaving it and starting again", tostring(room.state))
+							QX.readySince = nil
+							pcall(Lobby.Leave)
+							task.wait(3)
+						end
+						return
+					end
+					QX.readySince = nil
 					if room ~= nil then log("INFO raid room is not ready, starting it", tostring(room.state)) end
 					raidBusy = true
 					setBit("raid", "Raid: starting")
