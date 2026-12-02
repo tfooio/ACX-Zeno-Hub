@@ -1581,6 +1581,7 @@ end
 
 local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
 local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fallback: two losses in a row stop its boss attempts for 10 min while it levels up
+local questBossKill -- { qid, world, target } while Auto Quest repeats a world boss for a "kill <boss> N times" step
 local function bossStep()
 	local g = bind()
 	if not (g.N and g.world and g.C and g.TU) then return end
@@ -1602,7 +1603,7 @@ local function bossStep()
 		if handled == 0 then log("ERROR boss no chest appeared within 30 s") end
 		task.wait(3) -- rewards settle
 		reportRun("Boss", world:sub(1, 1):upper() .. world:sub(2) .. " boss", "Boss", o.kind == "victory")
-		if questStartedBoss and bossLosses >= 2 then -- Auto Quest cannot beat this boss yet: stop here, farm and level up, try again later
+		if (questStartedBoss or questBossKill) and bossLosses >= 2 then -- Auto Quest cannot beat this boss yet: stop here, farm and level up, try again later
 			Toggles.AutoBoss:SetValue(false)
 			bossRetryAt, bossLosses = os.clock() + 600, 0
 			log("INFO quest: lost the boss twice, leveling up for 10 min before the next try")
@@ -2203,6 +2204,19 @@ local function questInstanceStep()
 	pcall(writefile, questMissionFile, "")
 	g.N.MatchResults_SetVote:FireServer("lobby", 1)
 end
+local bossWorldCache
+-- "kill curse_king 3 times": a Boss-class enemy that is a world boss's featured enemy is only ever fought in that world's boss fight (Config/Bosses/<world>.featuredEnemyId).
+local function bossWorldOf(g, RS, enemyId)
+	if not bossWorldCache then
+		bossWorldCache = {}
+		for _, m in RS.Config.Bosses:GetChildren() do
+			local ok, cfg = pcall(require, m)
+			if ok and type(cfg) == "table" and cfg.featuredEnemyId then bossWorldCache[cfg.featuredEnemyId] = m.Name end
+		end
+	end
+	local ok, def = pcall(g.CD.get, enemyId) -- get() throws for an id the game does not know
+	return ok and def and def.class == "Boss" and bossWorldCache[enemyId] or nil
+end
 local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
 	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
@@ -2222,6 +2236,19 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 		questStartedBoss = false
 		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
 		log("INFO quest: boss cleared, moving on", tostring(Options.BossWorld.Value), "next", tostring(frontier))
+	end
+	if questBossKill then -- repeating a world boss for a kill step: stop when the count is reached, the step is gone, or Auto Boss was switched off (a lost fight, or the owner)
+		local k, sum = questBossKill, 0
+		for _, n in (ctx.questProgress[k.qid] or {}).counts or {} do sum += n end
+		if not Toggles.AutoBoss.Value or sum >= k.target or QL.getQuestState(k.qid, ctx) ~= "in_progress" then
+			questBossKill = nil
+			if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+			if sum < k.target then questSkip[k.qid] = now + 600 end
+			log("INFO quest: boss kills stop", k.qid, sum .. "/" .. k.target)
+		else
+			setBit("raid", ("Quest: fighting the %s boss (%d / %d)"):format(k.world, sum, k.target))
+			return
+		end
 	end
 	if not side and questStartedBoss and Toggles.AutoBoss.Value then -- the boss farm is running: leave the character to it
 		setBit("raid", "Quest: fighting the " .. tostring(Options.BossWorld.Value) .. " boss")
@@ -2356,6 +2383,22 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 							if not ok then questSkip[qid] = now + 600 end
 							setBit("raid", "Quest: equip step " .. qid)
 							return
+						elseif obj and obj.kind == "kill" and obj.enemyId and bossWorldOf(g, RS, obj.enemyId) then
+							local bw = bossWorldOf(g, RS, obj.enemyId)
+							local def = require(RS.Config.Repairs).forBossGate(bw)
+							if not cleared[bw] or (def and not require(RS.Shared.RepairRules).isRepaired(g.Data:get("Repaired"), def.id)) then
+								log("INFO quest boss kill needs the", bw, "boss cleared and its portal repaired, skipping", qid)
+								questSkip[qid] = now + 600
+							elseif bossRetryAt > now then
+								questSkip[qid] = bossRetryAt
+							else
+								Options.BossWorld:SetValue(bw)
+								Toggles.AutoBoss:SetValue(true)
+								questBossKill = { qid = qid, world = bw, target = obj.target or 1 }
+								log("INFO quest: fighting the", bw, "boss for", qid)
+								setBit("raid", "Quest: fighting the " .. bw .. " boss")
+								return
+							end
 						elseif obj and SUPPORTED_KILL[obj.kind] and not (obj.kind == "event" and NO_FARM_EVENT[obj.event]) then
 							local sum = 0
 							for _, n in (ctx.questProgress[qid] or {}).counts or {} do sum += n end
