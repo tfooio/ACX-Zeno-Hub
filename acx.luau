@@ -31,6 +31,7 @@ if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old co
 
 local REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/67c9cde7647456d60eec215257e938fbbe8688be/"
 local ROOT = "AnimeChampionsX"
+local QX = { flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt", stats = {}, cards = {} } -- helpers in one table: the main chunk is at Luau's 200-local limit
 local CACHE = ROOT .. "/Cache"
 -- Read the saved config's raw JSON now, before any feature below builds its dropdowns, and fill pendingRestore from it. Doing this later (found 2026-11-30: it sat in
 -- the Settings section, near the end of the file) was too late for RaidTier: that dropdown's one-time setup runs earlier in the script and had already finished its
@@ -62,6 +63,7 @@ local function log(...)
 	local parts = table.pack(...)
 	for i = 1, parts.n do parts[i] = tostring(parts[i]) end
 	local msg = table.concat(parts, " ", 1, parts.n):gsub("\n", " | ")
+	if QX.count then QX.count(msg) end -- card counters, before the duplicate filter so nothing is missed
 	local now = os.clock()
 	if lastLog[msg] and now - lastLog[msg] < 60 then return end
 	lastLog[msg] = now
@@ -273,8 +275,59 @@ local Tabs = {
 	Settings = Window:AddTab("Settings", "settings"),
 }
 
+-- ===== CARD STATUS LINES =====
+-- Every feature card shows what it is doing right now plus a few session counters (modelled on BigFroot, owner 2026-12-02). setBit() hands every status text to QX.route, which gives
+-- it to the card whose prefix it starts with; QX.count reads the log lines for the counters; QX.refreshCards (1 s loop at the end of the Priority block) writes "off" while the
+-- card's toggles are off.
+function QX.card(box, key, toggles, prefixes, counters)
+	QX.cards[key] = { label = box:AddLabel("off", true), toggles = toggles, prefixes = prefixes, counters = counters, text = "", last = "off" }
+end
+function QX.route(text)
+	text = text:match("^[^\n]*") -- first line only
+	for _, c in QX.cards do
+		for _, p in c.prefixes do
+			if text:sub(1, #p) == p then c.text = text return end
+		end
+	end
+end
+function QX.count(msg)
+	local st = QX.stats
+	local k
+	if msg:find("^INFO quest claim ") and msg:find(" true true$") then k = "questClaimed"
+	elseif msg:find("^INFO quest mission result ") then k = msg:find(" victory$") and "missionWon" or "missionLost"
+	elseif msg:find("^INFO fed ") then k = "fed"
+	elseif msg:find("^INFO star%-up ") then k = "starUps"
+	elseif msg:find("^INFO boss result ") then k = msg:find("^INFO boss result victory") and "bossWon" or "bossLost"
+	elseif msg:find("^INFO raid over handled") then k = "raids"
+	elseif msg:find("^INFO raid shop bought") then k = "shopBuys"
+	elseif msg:find("^INFO daily end ") then k = "dailies"
+	elseif msg:find("^INFO banner unlock ") and msg:find("unlocked true") then k = "banners"
+	end
+	if k then st[k] = (st[k] or 0) + 1 end
+end
+function QX.setLabel(label, text)
+	local idBefore = getthreadidentity and getthreadidentity() or "?"
+	fixIdentity() -- the same reason as setBit: Label:SetText needs the plugin capability
+	local ok, err = xpcall(label.SetText, debug.traceback, label, text)
+	if not ok then log("ERROR card label", idBefore, err) end
+end
+function QX.refreshCards()
+	for _, c in QX.cards do
+		local on = false
+		for _, t in c.toggles do if Toggles[t] and Toggles[t].Value then on = true end end
+		local line = on and (c.text ~= "" and c.text or "on") or "off"
+		local cs = c.counters and c.counters() or ""
+		local out = cs ~= "" and (line .. "\n" .. cs) or line
+		if out ~= c.last then
+			c.last = out
+			QX.setLabel(c.label, out)
+		end
+	end
+end
+
 -- ===== FARM =====
 local main = Tabs.Farm:AddLeftGroupbox("Farm", "swords")
+QX.card(main, "farm", { "AutoFarm" }, { "Auto Farm" })
 local info = Tabs.Farm:AddRightGroupbox("Status", "info")
 local status = info:AddLabel("Auto Farm: off", true)
 local raidBusy = false -- true while the raid starter is walking to the pad; the farm must not drag the player away meanwhile
@@ -282,6 +335,7 @@ local bits = { farm = "Auto Farm: off", summon = "", claim = "", raid = "" }
 local lastStatus = bits.farm
 local function setBit(key, text) -- one status box for every feature; only touches the label on change, and never lets a label error stop a loop
 	bits[key] = text
+	if text ~= "" and QX.route then QX.route(text) end -- and the line of the card the text belongs to
 	local out = bits.farm
 	if bits.summon ~= "" then out ..= "\n" .. bits.summon end
 	if bits.claim ~= "" then out ..= "\n" .. bits.claim end
@@ -537,6 +591,7 @@ end)
 -- ===== AUTO SUMMON =====
 -- PullFromBanner works from anywhere and has no reveal animation; the gem budget survives rejoins (saved per account).
 local sm = Tabs.Summon:AddLeftGroupbox("Auto Summon", "sparkles")
+QX.card(sm, "summon", { "AutoSummon", "AutoUnlockBanners" }, { "Summon", "Unlocking" }, function() return ("Banners unlocked %d"):format(QX.stats.banners or 0) end)
 local spentFile = ROOT .. "/summon_spent_" .. LP.UserId .. ".txt"
 local spent = tonumber(isfile(spentFile) and readfile(spentFile)) or 0
 local pullPrice = 100 -- gems per pull until the first real pull shows the actual price
@@ -621,6 +676,7 @@ end)
 
 -- ===== AUTO CLAIM =====
 local cl = Tabs.Quests:AddLeftGroupbox("Auto Claim", "gift")
+QX.card(cl, "claim", { "AutoClaim" }, { "Last claim" })
 cl:AddToggle("AutoClaim", {
 	Text = "Auto Claim",
 	Tooltip = "Every 30 s claims finished quests, Champion Pass rewards, milestones and the daily bonus.",
@@ -684,6 +740,7 @@ end)
 -- (ClientInventoryService, 2026-11-30). Inventory changes are refused inside raids/stages, so it only runs in the overworld.
 -- Secret fruit is never used (it is not a world fruit: ItemDefs.getLevelUp ~= nil). UNVERIFIED live: no world fruit was owned when this was written.
 local fd = Tabs.Units:AddLeftGroupbox("Auto Feed Fruit", "apple")
+QX.card(fd, "feed", { "AutoFeed" }, { "Fed" }, function() return ("Fed %d times"):format(QX.stats.fed or 0) end)
 fd:AddToggle("AutoFeed", { Text = "Auto Feed Fruit", Default = false, Tooltip = "Feeds fruit to the champions below until they reach the level cap. Uses only as many fruit as it takes; secret fruit is never used." })
 fd:AddDropdown("FeedCap", { Text = "Feed up to", Values = { "Soft cap", "Hard cap" }, Default = 1, Tooltip = "Soft cap: 10 levels per world you have reached. Hard cap: 10 more. Kills past the soft cap give less XP, fruit does not." })
 fd:AddDropdown("FeedUnits", { Text = "Champions", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Pick the champions to level. Nothing is fed until you pick at least one." })
@@ -821,6 +878,7 @@ end)
 -- enough, then Network.FuseChampion:InvokeServer(targetUid, copyUids) (ClientAscendService, 2026-11-30). Needs the Ascension Machine repaired and the overworld
 -- (inventory is refused inside raids). The copies are used up, so it is a toggle that is off by default; one fuse per step.
 local su = Tabs.Units:AddRightGroupbox("Auto Star-Up", "star")
+QX.card(su, "star", { "AutoStarUp" }, { "Star-up" }, function() return ("Star-ups %d"):format(QX.stats.starUps or 0) end)
 su:AddToggle("AutoStarUp", { Text = "Auto Star-Up", Default = false, Tooltip = "Fuses duplicate champions into a star (+25% stats each, max 2 stars). The copies are used up. Needs the Ascension Machine." })
 su:AddDropdown("StarUpWho", { Text = "Champions", Values = { "Team only", "All champions" }, Default = 1, Tooltip = "Team only: stars go to the champions you have equipped. All: any champion with enough copies, team first." })
 local starBlockedUntil = {}
@@ -964,6 +1022,7 @@ do
 	end
 end
 local shopBox = Tabs.Raid:AddLeftGroupbox("Raid Shop", "shopping-cart")
+QX.card(shopBox, "shop", { "AutoBuyRaidShop" }, {}, function() return ("Bought %d times"):format(QX.stats.shopBuys or 0) end)
 shopBox:AddToggle("AutoBuyRaidShop", { Text = "Auto Buy Raid Shop", Default = false, Tooltip = "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first." })
 shopBox:AddDropdown("RaidShopItems", { Text = "Items to buy", Values = shopValues, Multi = true, Default = {}, Tooltip = "Nothing is bought until you pick at least one item." })
 local shopBlocked = {} -- item id -> os.clock() until which a refused offer is left alone (never hammer the server)
@@ -1249,6 +1308,7 @@ local function claimChests(g) -- returns how many chests were handled (opened, o
 	return handled
 end
 local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
+QX.card(ab, "raid", { "AutoRaid" }, { "Raid" }, function() return ("Runs %d"):format(QX.stats.raids or 0) end)
 ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid with a raid key. The daily free big chest is always opened." })
 ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
 -- every raid the game has (RaidRun.getBaseIds), shown by name; the daily offer decides which of them are open today
@@ -1540,6 +1600,7 @@ end)
 -- results vote is MatchResults_SetVote("lobby", ticket 1). A boss results screen only offers Return and Next World (no retry, owner 2026-11-30), so every fight
 -- goes back to the overworld (a retry vote was tried and refused: "retry did not start a new fight"). The chest must be claimed before leaving. ClientHubWarpService.Warp("WorldBoss") moves us next to the gate (Gilbert: 217 -> 66 studs).
 local bs = Tabs.Farm:AddLeftGroupbox("Auto Boss Farm", "skull")
+QX.card(bs, "boss", { "AutoBoss" }, { "Boss" }, function() return ("Wins %d | Losses %d"):format(QX.stats.bossWon or 0, QX.stats.bossLost or 0) end)
 bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false, Tooltip = "Fights the chosen boss again and again for its gold and fruit. The boss must be cleared once already. Turns Auto Raid off." })
 bs:AddDropdown("BossWorld", { Text = "Boss", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
 local bossHold = false -- true while Auto Boss owns the character in the overworld: the farm must not pull us off the gate between steps (it did after every Return)
@@ -1583,7 +1644,6 @@ end
 local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
 local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fallback: two losses in a row stop its boss attempts for 10 min while it levels up
 local questBossKill -- { qid, world, target } while Auto Quest repeats a world boss for a "kill <boss> N times" step
-local QX = { flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt" } -- Auto Quest helpers in one table: the main chunk is at Luau's 200-local limit
 -- The hub reloads in every new place, but the saved Auto Boss toggle comes back ON: without this "Auto Quest started the boss" was lost, the boss of an already cleared world
 -- kept running and its walk to the gate blocked the farm (GilbertXII 2026-12-02, "boss could not reach the gate" every 78 s). Written when Auto Quest starts the boss, cleared when it stops.
 function QX.markBoss(mode, qid, world, target)
@@ -1686,6 +1746,7 @@ end)
 -- NOT automated yet (UNVERIFIED how): mission, find, collect, equip, repair, discover, stat, meet, flag, pass. A quest that needs one is skipped for 10 min and logged once.
 -- A kill/event quest whose counter does not move for 6 min is skipped for 30 min.
 local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
+QX.card(qa, "quest", { "AutoQuest", "AutoSideQuest" }, { "Quest", "Side quests" }, function() local st = QX.stats return ("Claimed %d | Missions %d/%d won"):format(st.questClaimed or 0, st.missionWon or 0, (st.missionWon or 0) + (st.missionLost or 0)) end)
 qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
 qa:AddToggle("QuestBosses", { Text = "Fight world bosses", Default = false, Tooltip = "Off: Auto Quest only farms the enemies its quests ask for. On: when no quest is left in a world it also fights that world's boss, which opens the next world, and repeats a boss for a 'defeat the boss N times' step." })
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
@@ -1725,6 +1786,7 @@ do
 	if okj and type(data) == "table" and type(data.worlds) == "table" then smartData = data end
 end
 local sf = Tabs.Farm:AddLeftGroupbox("Smart Farm", "gem")
+QX.card(sf, "smart", { "SmartFarm" }, { "Smart Farm" })
 sf:AddToggle("SmartFarm", { Text = "Smart Farm", Default = false, Tooltip = "Tests every world you can enter (about 75 s each, once every 12 h), then farms the best one for the goal below with Auto Farm. Lowest HP first. Turns Auto Raid, Auto Boss and the quest toggles off." })
 sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Unit XP", "Evo item" }, Default = 1, Tooltip = "Gems / Gold: the world that pays the most per minute for you. Unit XP: the world where your team levels fastest (kills pay only a quarter past your level cap, so it is slow there). Evo item: farms the item chosen below." })
 sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1, Tooltip = "Ki Shard: a 0.1% drop on Blue Planet kills, so it farms Blue Planet. Shattered Earring: the Spirit User in Curse City gives 1-2 in its chest every 5 min, so it farms City and fights it each time it is back. Used when the goal is Evo item." })
@@ -1902,6 +1964,7 @@ end)
 -- Never two at once (owner rule, 2026-11-30): a task BORROWS the automations - it records which of them are on, turns them all off, turns on only its driver,
 -- and puts the recorded ones back when it ends. If the user flips one of them meanwhile, Auto Dailies stops and switches itself off instead of fighting.
 local dq = Tabs.Quests:AddLeftGroupbox("Auto Dailies", "calendar-check")
+QX.card(dq, "daily", { "AutoDailies" }, {}, function() return ("Dailies done %d"):format(QX.stats.dailies or 0) end)
 dq:AddToggle("AutoDailies", { Text = "Auto Dailies", Default = false, Tooltip = "Does today's three daily quests one at a time and claims them (about 5,400 gems a day). It borrows the other automations for each task and puts them back after; if you switch one on or off yourself while it works, it stops." })
 dq:AddToggle("DailySummon", { Text = "Do the summon daily (spends gems)", Default = false, Tooltip = "That daily needs 10 pulls (about 500 gems) on the banner chosen on the Summon tab and pays 1,800 gems. Off: it is skipped." })
 local MANAGED = { "SmartFarm", "AutoFarm", "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest", "AutoFeed" }
@@ -2725,6 +2788,14 @@ task.spawn(function()
 	end
 end)
 end
+task.spawn(function()
+	waitReady()
+	while alive do
+		local ok, err = xpcall(QX.refreshCards, debug.traceback)
+		if not ok then log("ERROR card status", err) task.wait(5) end
+		task.wait(1)
+	end
+end)
 
 -- ===== AUTO UNLOCK BANNERS =====
 -- Unlocks every world's summon banner that can be unlocked (free: the game's own prompt says "It's free!"). Rule (BannerRules.canUnlock, 2026-11-30): the banner is
