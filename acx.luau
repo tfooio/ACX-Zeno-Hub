@@ -129,6 +129,20 @@ local function tp(cf)
 	h.AssemblyLinearVelocity = Vector3.zero
 	return true
 end
+-- A script teleport that does not ragdoll the avatar. The plain "root.CFrame = CFrame.new(pos)" hops kept the old velocity and reset the rotation, and the humanoid dropped into
+-- FallingDown part-way through the 35-stud hops toward the Spirit User and stayed collapsed for the whole fight (caught live on Lobsterlegs55, 2026-12-02).
+function QX.hop(root, pos)
+	local hum = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+		if hum:GetState() == Enum.HumanoidStateType.FallingDown then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
+	end
+	local look = root.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	root.CFrame = flat.Magnitude > 0.01 and CFrame.lookAt(pos, pos + flat) or CFrame.new(pos) -- facing kept, always upright
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+end
 
 -- Target priority over any candidate list: { { hp = number, pos = Vector3, ref = any }, ... }. Ties go to the earlier entry.
 local PRIORITIES = { "Nearest", "Lowest HP", "Highest HP", "Biggest Group" }
@@ -1597,7 +1611,7 @@ task.spawn(function()
 					for _ = 1, 8 do -- script teleports over ~50 studs are refused, so finish the walk in hops
 						local d = trig.Position - root.Position
 						if d.Magnitude <= 6 then break end
-						root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 4))
+						QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude - 4))
 						task.wait(0.4)
 					end
 					local startTier = raidTierNumber(g.openedTier and g.openedTier() or 1)
@@ -1792,7 +1806,7 @@ local function bossStep()
 			root = hrp() or root
 			local d = Vector3.new(pos.X - root.Position.X, 0, pos.Z + 12 - root.Position.Z)
 			if flatDist(pos, root.Position) <= 16 or d.Magnitude < 1 then break end
-			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude))
+			QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude))
 			task.wait(0.4)
 		end
 		if flatDist(pos, root.Position) > 25 then log("ERROR boss could not reach the gate, distance", math.floor(flatDist(pos, root.Position))) bossBlockedUntil = os.clock() + 60 return end
@@ -1894,7 +1908,7 @@ local function evoBossFight(g)
 			root = hrp() or root
 			local d = Vector3.new(cen.X - root.Position.X, 0, cen.Z - root.Position.Z)
 			if d.Magnitude <= 60 then break end
-			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 55))
+			QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude - 55))
 			task.wait(0.4)
 		end
 		local t0 = os.clock()
@@ -2281,7 +2295,7 @@ local function questFind(g, RS, Q, QL, qid, idx, obj)
 		for _ = 1, 30 do
 			local d = pos - root.Position
 			if d.Magnitude <= 4 then break end
-			root.CFrame = CFrame.new(root.Position + d.Unit * math.min(35, d.Magnitude - 2))
+			QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude - 2))
 			task.wait(0.4)
 			root = hrp() or root
 		end
