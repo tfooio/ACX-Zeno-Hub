@@ -3164,6 +3164,42 @@ Toggles.PerfMode:OnChanged(function()
 end)
 Library:OnUnload(function() if perfConn then perfConn:Disconnect() end pcall(RunService.Set3dRenderingEnabled, RunService, true) end)
 
+-- ===== Launcher: a HUD button that looks like the game's own side buttons and opens/closes this window =====
+-- The side buttons change per place (raid: Quests/Results/Forfeit; hub: many more), so the clone goes into HUD.Left.Buttons (a vertical list the game sizes itself),
+-- last in order, instead of a grid cell. Found live 2026-12-03: Buttons holds UIListLayout + Grid + SeasonPass. The game rebuilds its HUD on place change, so a 1 s watcher re-adds it.
+task.spawn(function()
+	local clone
+	local function build()
+		local btns = LP.PlayerGui:FindFirstChild("HUD") and LP.PlayerGui.HUD:FindFirstChild("Left") and LP.PlayerGui.HUD.Left:FindFirstChild("Buttons")
+		local grid = btns and btns:FindFirstChild("Grid")
+		local tpl = grid and (grid:FindFirstChild("Quests") or grid:FindFirstChildWhichIsA("Frame"))
+		if not tpl then return end
+		clone = tpl:Clone()
+		for _, d in clone:GetDescendants() do
+			if d:IsA("LuaSourceContainer") then d:Destroy() end
+			if d:IsA("ImageLabel") and (d.Name == "Icon" or d.Name == "Copy1" or d.Name == "Copy2") then d.Image = "rbxassetid://114564903327886" end
+			if (d.Name:find("Key") or d.Name:find("Badge") or d.Name:find("Shortcut")) and d:IsA("GuiObject") then d.Visible = false end
+		end
+		local lbl = clone:FindFirstChild("ButtonLabel", true)
+		if lbl then lbl.Text = "Zeno" end
+		clone.Name = "ZenoLauncher"
+		clone.Size = tpl.Size -- fixed 126 px cell; the list does the placing, not the grid
+		clone.LayoutOrder = 100
+		clone.Visible = true
+		local click = clone:FindFirstChild("Button", true)
+		if click then click.MouseButton1Click:Connect(function() Library:Toggle() end) end
+		clone.Parent = btns
+	end
+	while alive do
+		local ok, err = xpcall(function()
+			if not (clone and clone:IsDescendantOf(game)) then build() end
+		end, debug.traceback)
+		if not ok then log("ERROR launcher", err) task.wait(5) end
+		task.wait(1)
+	end
+	if clone then clone:Destroy() end
+end)
+
 -- ===== SETTINGS + per-account autosave =====
 local set = Tabs.Settings:AddLeftGroupbox("Menu", "wrench")
 set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
