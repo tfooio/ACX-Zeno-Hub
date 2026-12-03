@@ -103,15 +103,29 @@ local function fetch(file)
 	end
 	return assert(loadstring(readfile(cache)))() -- shortcut: saved copy is never refreshed; delete AnimeChampionsX/Cache to renew it
 end
-local Library = fetch("Library.lua")
+local Library = fetch("Library.lua") -- Obsidian: fallback window, and its SaveManager still does the saving
 local ThemeManager = fetch("addons/ThemeManager.lua")
 local SaveManager = fetch("addons/SaveManager.lua")
 
+-- Native window (2026-12-03): the same widget calls drawn with the game's own UI kit (native_ui.luau). Any failure falls back to Obsidian, logged once.
+local NATIVE = false
+do
+	local okn, mk = pcall(function() return isfile("AnimeChampionsX/native_ui.luau") and loadstring(readfile("AnimeChampionsX/native_ui.luau")) end)
+	if getgenv().ACXNoNative then mk = nil end
+	if okn and mk then
+		local okb, nlib, why = pcall(function() return mk()({ log = log }) end)
+		if okb and nlib then
+			Library, NATIVE = nlib, true
+		else
+			log("ERROR native window unavailable, using Obsidian", tostring(okb and why or nlib))
+		end
+	end
+end
 -- dark navy panels, light-ish blue accent
-Library.Scheme.BackgroundColor = Color3.fromRGB(14, 20, 33)
+if not NATIVE then Library.Scheme.BackgroundColor = Color3.fromRGB(14, 20, 33)
 Library.Scheme.MainColor = Color3.fromRGB(22, 31, 49)
 Library.Scheme.OutlineColor = Color3.fromRGB(40, 56, 84)
-Library.Scheme.AccentColor = Color3.fromRGB(96, 165, 250)
+Library.Scheme.AccentColor = Color3.fromRGB(96, 165, 250) end
 
 env.ACXLib = Library -- handle for remote control/testing from the executor
 local Options, Toggles = Library.Options, Library.Toggles
@@ -181,6 +195,7 @@ end
 -- Numbered priority list with arrows (same widget as the Anime Adventures hub): type a number or use the arrows to move a row.
 -- o.items = { { key, text, icon } ... } in default order; o.get() -> saved keys in priority order; o.set(keys) saves them.
 local function rankList(lib, box, id, o)
+	if lib.Native then return box:AddRankList(id, o) end
 	local S = lib.Scheme
 	local byKey = {}
 	for _, it in o.items do byKey[it.key] = it end
@@ -3178,7 +3193,6 @@ task.spawn(function()
 		for _, d in clone:GetDescendants() do
 			if d:IsA("LuaSourceContainer") then d:Destroy() end
 			if d:IsA("ImageLabel") and (d.Name == "Icon" or d.Name == "Copy1" or d.Name == "Copy2") then d.Image = "rbxassetid://114564903327886" end
-			if (d.Name:find("Key") or d.Name:find("Badge") or d.Name:find("Shortcut")) and d:IsA("GuiObject") then d.Visible = false end
 		end
 		local lbl = clone:FindFirstChild("ButtonLabel", true)
 		if lbl then lbl.Text = "Zeno" end
@@ -3190,9 +3204,15 @@ task.spawn(function()
 		if click then click.MouseButton1Click:Connect(function() Library:Toggle() end) end
 		clone.Parent = btns
 	end
+	local function keyText() -- the badge on the game's own buttons shows the key (M, J, H ...); ours follows the menu keybind setting
+		local k = Options.MenuKeybind and Options.MenuKeybind.Value or "K"
+		return (k:gsub("^Right", "R"):gsub("^Left", "L"):gsub("Control", "Ctrl"))
+	end
 	while alive do
 		local ok, err = xpcall(function()
 			if not (clone and clone:IsDescendantOf(game)) then build() end
+			local kl = clone and clone:FindFirstChild("Key", true)
+			if kl and kl:IsA("TextLabel") and kl.Text ~= keyText() then kl.Text = keyText() end
 		end, debug.traceback)
 		if not ok then log("ERROR launcher", err) task.wait(5) end
 		task.wait(1)
@@ -3202,7 +3222,7 @@ end)
 
 -- ===== SETTINGS + per-account autosave =====
 local set = Tabs.Settings:AddLeftGroupbox("Menu", "wrench")
-set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
+set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "K", NoUI = true, Text = "Menu keybind" })
 set:AddButton("Unload", function() Library:Unload() end)
 Library.ToggleKeybind = Options.MenuKeybind
 
@@ -3210,6 +3230,7 @@ Library.ToggleKeybind = Options.MenuKeybind
 -- 100% restores the look exactly. Popups created later (dropdown lists) keep their normal look.
 local uiOriginal = setmetatable({}, { __mode = "k" })
 local function applyOpacity(op)
+	if NATIVE then return end -- the game's own window has fixed looks
 	local gui = (gethui and gethui() or game:GetService("CoreGui")):FindFirstChild("Obsidian")
 	if not gui then return end
 	local fade = 1 - op
@@ -3230,22 +3251,23 @@ local function applyOpacity(op)
 		if o.stroke then d.Transparency = o.stroke + (1 - o.stroke) * fade end
 	end
 end
+if not NATIVE then -- the game's own window has no opacity setting
 set:AddSlider("UiOpacity", {
 	Text = "UI Opacity", Default = 100, Min = 20, Max = 100, Rounding = 0, Suffix = "%",
 	Tooltip = "Fades the window so you can see the game through it. Text stays solid.",
 	Callback = function(v) applyOpacity(v / 100) end,
 })
 task.delay(2, function() applyOpacity(Options.UiOpacity.Value / 100) end) -- after the saved config has loaded
+end
 
-ThemeManager:SetLibrary(Library)
+if not NATIVE then ThemeManager:SetLibrary(Library) end
 SaveManager:SetLibrary(Library)
 -- Everything is saved, colours and menu key included; only the theme/config pickers (lists of files, not settings) are left out.
 SaveManager:SetIgnoreIndexes({ "ThemeManager_ThemeList", "ThemeManager_CustomThemeList", "ThemeManager_CustomThemeName", "ThemeManager_ThemeJSON" })
-ThemeManager:SetFolder(ROOT)
+if not NATIVE then ThemeManager:SetFolder(ROOT) end
 SaveManager:SetFolder(ROOT)
 SaveManager:SetSubFolder(tostring(LP.UserId)) -- one config folder per account
-SaveManager:BuildConfigSection(Tabs.Settings)
-ThemeManager:ApplyToTab(Tabs.Settings)
+if not NATIVE then SaveManager:BuildConfigSection(Tabs.Settings) ThemeManager:ApplyToTab(Tabs.Settings) end
 
 local AUTO = "autosave"
 local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json"

@@ -1,0 +1,540 @@
+-- native_ui.luau: the hub's widget API (the Obsidian subset acx.luau uses) drawn with the GAME'S OWN UI kit, so the menu is a real game window.
+-- Why: owner asked (2026-12-03) for a window that is "part of the game's real UI". The game builds every window with Fusion + ReplicatedStorage.Client.ui.kit;
+-- we call those same modules (WindowShell, Card, Label, PillToggle, Dropdown, Slider, TabBar, TickBox, LabelledButtonNEW) with our own Fusion scope.
+-- Fail-visible: returns nil, reason when any kit module has changed shape; acx.luau then falls back to Obsidian and logs the reason. See docs/features/native-window.md.
+-- Verified live 2026-12-03 on GilbertXII (overworld): WindowShell + Label + PillToggle render natively.
+return function(env)
+	local RS = game:GetService("ReplicatedStorage")
+	local UIS = game:GetService("UserInputService")
+	local Players = game:GetService("Players")
+	local LP = Players.LocalPlayer
+	local log = env.log or function() end
+	local oldId = getidentity and getidentity() or 8
+	if setthreadidentity then pcall(setthreadidentity, 2) end -- the game's client modules need identity 2
+	local ok, K = pcall(function()
+		local kit = RS.Client.ui.kit
+		local k = {
+			Fusion = require(RS.Packages.Fusion),
+			WindowShell = require(kit.WindowShell),
+			Card = require(kit.Card),
+			Label = require(kit.Label),
+			PillToggle = require(kit.PillToggle),
+			Dropdown = require(kit.Dropdown),
+			Slider = require(kit.Slider),
+			TickBox = require(kit.TickBox),
+			TabBar = require(kit.TabBar),
+			SectionHeading = require(kit.SectionHeading),
+			Button = require(RS.Client.ui.generic.ThemedButton.LabelledButtonNEW),
+			ButtonThemes = require(RS.Config.ui.ButtonThemes),
+			Icons = require(RS.Config.ui.Icons),
+			Accents = require(RS.Config.ui.WindowAccents),
+			Theme = require(RS.Config.ui.Theme),
+		}
+		return k
+	end)
+	if setthreadidentity then pcall(setthreadidentity, oldId) end
+	if not ok then return nil, "kit load failed: " .. tostring(K) end
+	local Fusion = K.Fusion
+	local Children, Child, peek = Fusion.Children, Fusion.Child, Fusion.peek
+	local scope = Fusion.scoped(Fusion)
+
+	local Lib = { Options = {}, Toggles = {}, Tabs = {}, Native = true, _unload = {}, Unloaded = false }
+	local conns = {}
+	local function safe(tag, fn, ...)
+		local o, e = xpcall(fn, debug.traceback, ...)
+		if not o then log("ERROR native " .. tag, e) end
+		return o
+	end
+	function Lib:OnUnload(fn) table.insert(self._unload, fn) end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "ZenoWindow"
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 20
+	gui.IgnoreGuiInset = true
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	Lib.Gui = gui
+
+	local isOpen = scope:Value(false)
+	local selTab = scope:Value("")
+	local tabsState = scope:Value({})
+	local tabFrames = {}
+	local order = 0
+	local function nextOrder() order += 1 return order end
+
+	-- ===== row building blocks (sizes in the window's reference pixels; the shell scales them) =====
+	local ROW_H, ROW_H2 = 64, 88
+	local function newRow(parent, title, desc, rowH, rightW)
+		rightW = rightW or 150
+		local hasDesc = desc and desc ~= ""
+		local open = scope:Value(false)
+		local base = rowH or (hasDesc and ROW_H2 or ROW_H)
+		local card = K.Card(scope, {
+			Name = "Row", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, base),
+			AutomaticSize = (not rowH and hasDesc) and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+			ZIndex = scope:Computed(function(use) return use(open) and 2 or 1 end),
+		})
+		if not rowH and hasDesc then
+			local min = Instance.new("UISizeConstraint") min.MinSize = Vector2.new(0, base) min.Parent = card
+		end
+		local tl
+		if title and title ~= "" then
+			if hasDesc then
+				local col = Instance.new("Frame")
+				col.Name = "Text" col.BackgroundTransparency = 1 col.Position = UDim2.fromOffset(17, 8) col.Size = UDim2.new(1, -17 - rightW, 0, 0) col.AutomaticSize = Enum.AutomaticSize.Y
+				local l = Instance.new("UIListLayout") l.Padding = UDim.new(0, 2) l.SortOrder = Enum.SortOrder.LayoutOrder l.Parent = col
+				local pd = Instance.new("UIPadding") pd.PaddingBottom = UDim.new(0, 12) pd.Parent = col
+				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = title, no_translate = true, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34) })
+				tl.Parent = col
+				K.Label(scope, { Name = "Description", role = "caption", size = 17, min_size = 11, text = desc, no_translate = true, LayoutOrder = 2, auto_height = true, Size = UDim2.new(1, 0, 0, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = col
+				col.Parent = card
+			else
+				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = title, no_translate = true, Position = UDim2.new(0, 17, 0.5, -17), Size = UDim2.new(1, -17 - rightW, 0, 34) })
+				tl.Parent = card
+			end
+		end
+		card.Parent = parent
+		return card, open, tl
+	end
+
+	local function hoverCaption(card, desc) end -- tooltips are shown as the row's description line instead
+
+	-- ===== value objects (Obsidian-compatible fields: Type, Idx, Value, SetValue, OnChanged) =====
+	local function register(tbl, idx, o)
+		o.Idx = idx
+		o._cb = {}
+		function o:OnChanged(fn) table.insert(self._cb, fn) return self end
+		function o:_fire()
+			if self.Callback then safe("callback " .. tostring(idx), self.Callback, self.Value) end
+			for _, f in self._cb do safe("changed " .. tostring(idx), f, self.Value) end
+		end
+		tbl[idx] = o
+		return o
+	end
+
+	local function toggleWidget(box, idx, cfg)
+		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 130)
+		local o = register(Lib.Toggles, idx, { Type = "Toggle", Value = cfg.Default == true, Callback = cfg.Callback, Text = cfg.Text, _card = card })
+		local state = scope:Value(o.Value)
+		function o:SetValue(v)
+			v = v == true
+			if v == self.Value then return end
+			self.Value = v
+			state:set(v)
+			self:_fire()
+		end
+		function o:SetVisible(v) card.Visible = v end
+		K.PillToggle(scope, {
+			Name = "Toggle", value = state, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(88, 44),
+			on_change = function(v) o:SetValue(v) end,
+		}).Parent = card
+		return o
+	end
+
+	local function sliderWidget(box, idx, cfg)
+		local card = newRow(box._parent, cfg.Text, nil, 88)
+		local rounding = cfg.Rounding or 0
+		local o = register(Lib.Options, idx, { Type = "Slider", Value = cfg.Default or cfg.Min, Min = cfg.Min, Max = cfg.Max, Callback = cfg.Callback, Text = cfg.Text })
+		local state = scope:Value(o.Value)
+		local function fmt(v) return (v == math.floor(v)) and string.format("%d", v) or string.format("%." .. math.max(rounding, 1) .. "f", v) end
+		local vbox = K.Card(scope, { Name = "ValueBox", variant = "field", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 10), Size = UDim2.fromOffset(120, 40) })
+		K.Label(scope, {
+			Name = "Value", no_translate = true, role = "numeral", size = 22, Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center,
+			text = scope:Computed(function(use) return fmt(use(state)) .. (cfg.Suffix or "") end),
+		}).Parent = vbox
+		vbox.Parent = card
+		function o:SetValue(v)
+			v = math.clamp(tonumber(v) or self.Min, self.Min, self.Max)
+			local m = 10 ^ rounding
+			v = math.floor(v * m + 0.5) / m
+			if v == self.Value then return end
+			self.Value = v
+			state:set(v)
+			self:_fire()
+		end
+		local step = rounding > 0 and 1 / 10 ^ rounding or 1
+		K.Slider(scope, {
+			Name = "Slider", value = state, min = cfg.Min, max = cfg.Max, step = step,
+			on_change = function(v) o:SetValue(v) end, on_release = function(v) o:SetValue(v) end,
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 1, -26), Size = UDim2.new(1, -42, 0, 30),
+		}).Parent = card
+		return o
+	end
+
+	local function buttonWidget(box, a, b)
+		local cfg = type(a) == "table" and a or { Text = a, Func = b }
+		local card = newRow(box._parent, nil, nil, 64)
+		local o = { Type = "Button", Text = cfg.Text }
+		local label = scope:Value(cfg.Text or "")
+		function o:SetText(t) label:set(t) self.Text = t end
+		function o:SetVisible(v) card.Visible = v end
+		K.Button(scope, {
+			Name = "Button", size_variant = "small", label_text = label, label_no_translate = true,
+			reactive_theme = K.ButtonThemes.getReactive(scope, cfg.Risky and "red" or "dark_grey"),
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -24, 0, 44),
+			on_activate = function() safe("button " .. tostring(cfg.Text), cfg.Func or cfg.Callback or function() end) end,
+		}).Parent = card
+		return o
+	end
+
+	local function labelWidget(box, text, wrap)
+		local lbl = scope:Value(text or "")
+		local card = K.Card(scope, { Name = "Info", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+		K.Label(scope, {
+			Name = "Text", role = "body", size = 20, text = lbl, no_translate = true, auto_height = true,
+			Position = UDim2.new(0, 17, 0, 10), Size = UDim2.new(1, -34, 0, 0), TextXAlignment = Enum.TextXAlignment.Left,
+		}).Parent = card
+		local pad = Instance.new("UIPadding") pad.PaddingBottom = UDim.new(0, 12) pad.Parent = card
+		card.Parent = box._parent
+		local o = { Type = "Label", Text = text }
+		function o:SetText(t) lbl:set(t) self.Text = t end
+		function o:SetVisible(v) card.Visible = v end
+		-- chained key picker: Library:AddLabel("Menu keybind"):AddKeyPicker(idx, cfg)
+		function o:AddKeyPicker(idx, cfg)
+			local mn = Instance.new("UISizeConstraint") mn.MinSize = Vector2.new(0, 64) mn.Parent = card -- room for the key button
+			local kp = register(Lib.Options, idx, { Type = "KeyPicker", Mode = cfg.Mode or "Toggle", Value = cfg.Default or "None", Modifiers = {}, Toggled = false, Text = cfg.Text })
+			local shown = scope:Value(kp.Value)
+			function kp:SetValue(t)
+				local key = type(t) == "table" and t[1] or t
+				if type(key) ~= "string" or key == "" then return end
+				self.Value = key
+				shown:set(key)
+				self:_fire()
+			end
+			local listening = false
+			local btn = K.Button(scope, {
+				Name = "Key", size_variant = "small", label_text = scope:Computed(function(use) return listening and "..." or use(shown) end), label_no_translate = true,
+				reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
+				AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(150, 44),
+				on_activate = function() listening = true shown:set("...") end,
+			})
+			btn.Parent = card
+			table.insert(conns, UIS.InputBegan:Connect(function(i)
+				if not listening or i.UserInputType ~= Enum.UserInputType.Keyboard then return end
+				listening = false
+				if i.KeyCode == Enum.KeyCode.Escape then shown:set(kp.Value) return end
+				kp:SetValue(i.KeyCode.Name)
+			end))
+			return kp
+		end
+		return o
+	end
+
+	local function inputWidget(box, idx, cfg)
+		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 360)
+		local o = register(Lib.Options, idx, { Type = "Input", Value = cfg.Default or "", Callback = cfg.Callback, Text = cfg.Text })
+		local field = K.Card(scope, { Name = "Field", variant = "field", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(330, 44) })
+		local tb = Instance.new("TextBox")
+		tb.BackgroundTransparency = 1
+		tb.Size = UDim2.new(1, -20, 1, 0)
+		tb.Position = UDim2.fromOffset(10, 0)
+		tb.TextXAlignment = Enum.TextXAlignment.Left
+		tb.ClearTextOnFocus = false
+		tb.TextSize = 20
+		tb.TextColor3 = Color3.new(1, 1, 1)
+		tb.PlaceholderColor3 = Color3.fromRGB(140, 146, 160)
+		tb.PlaceholderText = cfg.Placeholder or ""
+		tb.Text = o.Value
+		tb.ClipsDescendants = true
+		local ref = field:FindFirstChildWhichIsA("TextLabel", true)
+		local lbl = card:FindFirstChild("Title")
+		if lbl and lbl:IsA("TextLabel") then tb.FontFace = lbl.FontFace end
+		tb.Parent = field
+		field.Parent = card
+		function o:SetValue(v)
+			v = tostring(v or "")
+			if v == self.Value then return end
+			self.Value = v
+			tb.Text = v
+			self:_fire()
+		end
+		tb.FocusLost:Connect(function() if tb.Text ~= o.Value then o.Value = tb.Text o:_fire() end end)
+		return o
+	end
+
+	-- single choice: the game's own Dropdown; multi choice: a button that expands into a tick list inside the row (no popups to clip)
+	local function dropdownWidget(box, idx, cfg)
+		local multi = cfg.Multi == true
+		local values = table.clone(cfg.Values or {})
+		local card, open = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 320)
+		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = multi, Values = values, Callback = cfg.Callback, Text = cfg.Text, Value = multi and {} or nil })
+		local function norm(d)
+			if multi then
+				local r = {}
+				if type(d) == "table" then
+					for k, v in d do
+						if type(k) == "number" then r[v] = true elseif v then r[k] = true end
+					end
+				end
+				return r
+			end
+			if type(d) == "number" then return values[d] end
+			return d
+		end
+		o.Value = norm(cfg.Default)
+		local holder = Instance.new("Frame")
+		holder.Name = "Holder" holder.BackgroundTransparency = 1 holder.Size = UDim2.fromScale(1, 1) holder.Parent = card
+		local build
+		if not multi then
+			local state = scope:Value(o.Value)
+			function o:SetValue(v)
+				v = norm(v)
+				if v == self.Value then return end
+				self.Value = v
+				state:set(v)
+				self:_fire()
+			end
+			function build()
+				holder:ClearAllChildren()
+				local opts = {}
+				for _, v in values do table.insert(opts, { value = v, label = v, no_translate = true }) end
+				K.Dropdown(scope, {
+					Name = "Choice", options = opts, value = state, on_change = function(v) o:SetValue(v) end, is_open_output = open,
+					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
+				}).Parent = holder
+			end
+		else
+			local summary = scope:Value("")
+			local function refreshSummary()
+				local names = {}
+				for _, v in values do if o.Value[v] then names[#names + 1] = v end end
+				summary:set(#names == 0 and "None" or (#names <= 2 and table.concat(names, ", ") or (#names .. " selected")))
+			end
+			local listFrame
+			local listCard = K.Card(scope, { Name = "Options", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), Visible = false })
+			local search = ""
+			local function rebuildList()
+				if listFrame then listFrame:Destroy() end
+				listFrame = Instance.new("ScrollingFrame")
+				listFrame.Name = "Options" listFrame.BackgroundTransparency = 1 listFrame.BorderSizePixel = 0
+				listFrame.ScrollBarThickness = 4 listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y listFrame.CanvasSize = UDim2.new()
+				listFrame.Position = UDim2.fromOffset(12, 8) listFrame.Size = UDim2.new(1, -24, 1, -16)
+				local ll = Instance.new("UIListLayout") ll.Padding = UDim.new(0, 4) ll.Parent = listFrame
+				for i, v in values do
+					if search == "" or v:lower():find(search, 1, true) then
+						local r = Instance.new("TextButton")
+						r.Text = "" r.BackgroundTransparency = 1 r.Size = UDim2.new(1, -8, 0, 36) r.LayoutOrder = i
+						local ticked = scope:Value(o.Value[v] == true)
+						K.TickBox(scope, { Name = "Tick", ticked = ticked, size = 28, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0) }).Parent = r
+						K.Label(scope, { Name = "Name", role = "body", size = 20, text = v, no_translate = true, Position = UDim2.new(0, 44, 0, 0), Size = UDim2.new(1, -50, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
+						r.Activated:Connect(function()
+							local nv = table.clone(o.Value)
+							nv[v] = (not nv[v]) or nil
+							o:SetValue(nv)
+							ticked:set(nv[v] == true)
+						end)
+						r.Parent = listFrame
+					end
+				end
+				listFrame.Parent = listCard
+			end
+			local expanded = false
+			local function setExpanded(e)
+				expanded = e
+				open:set(e)
+				listCard.Size = UDim2.new(1, 0, 0, math.max(1, math.min(#values, 7)) * 40 + 16)
+				listCard.Visible = e
+				if e then rebuildList() elseif listFrame then listFrame:Destroy() listFrame = nil end
+			end
+			function o:SetValue(v)
+				v = norm(v)
+				self.Value = v
+				refreshSummary()
+				self:_fire()
+			end
+			function build()
+				holder:ClearAllChildren()
+				refreshSummary()
+				K.Button(scope, {
+					Name = "Multi", size_variant = "small", label_text = summary, label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
+					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
+					on_activate = function() setExpanded(not expanded) end,
+				}).Parent = holder
+			end
+		end
+		function o:SetValues(v)
+			values = table.clone(v or {})
+			self.Values = values
+			if multi then
+				local keep = {}
+				for _, x in values do if self.Value[x] then keep[x] = true end end
+				self.Value = keep
+			elseif not table.find(values, self.Value) then
+				self.Value = nil
+			end
+			build()
+		end
+		function o:SetVisible(v) card.Visible = v end
+		build()
+		return o
+	end
+
+	local function passthroughWidget(box, idx, cfg)
+		local f = Instance.new("Frame")
+		f.Name = tostring(idx) f.BackgroundTransparency = 1 f.LayoutOrder = nextOrder() f.Size = UDim2.new(1, 0, 0, cfg.Height or 100)
+		cfg.Instance.Parent = f
+		f.Parent = box._parent
+		return { Type = "Passthrough", Instance = f }
+	end
+
+
+	-- Numbered priority list (same job as acx.luau's Obsidian rankList): o.items = { {key,text} } default order; o.get() saved keys; o.set(keys) saves.
+	local function rankWidget(box, id, o)
+		local byKey = {}
+		for _, it in o.items do byKey[it.key] = it end
+		local function order()
+			local out, seen = {}, {}
+			for _, k in o.get() or {} do if byKey[k] and not seen[k] then seen[k] = true out[#out + 1] = k end end
+			for _, it in o.items do if not seen[it.key] then out[#out + 1] = it.key end end
+			return out
+		end
+		local holder = Instance.new("Frame")
+		holder.Name = tostring(id) holder.BackgroundTransparency = 1 holder.LayoutOrder = nextOrder() holder.Size = UDim2.new(1, 0, 0, #o.items * 52)
+		local ll = Instance.new("UIListLayout") ll.Padding = UDim.new(0, 6) ll.SortOrder = Enum.SortOrder.LayoutOrder ll.Parent = holder
+		holder.Parent = box._parent
+		local rows = {}
+		local refresh
+		local function moveTo(k, to)
+			local keys = order()
+			to = math.clamp(math.floor(to), 1, #keys)
+			if to ~= k then table.insert(keys, to, table.remove(keys, k)) o.set(keys) end
+			refresh()
+		end
+		for i, it in o.items do
+			local card = K.Card(scope, { Name = "Rank", variant = "empty", LayoutOrder = i, Size = UDim2.new(1, 0, 0, 46) })
+			local num = scope:Value("")
+			local name = scope:Value("")
+			K.Label(scope, { role = "heading", size = 22, text = num, no_translate = true, Position = UDim2.fromOffset(14, 0), Size = UDim2.fromOffset(40, 46) }).Parent = card
+			K.Label(scope, { role = "body", size = 22, text = name, no_translate = true, Position = UDim2.fromOffset(64, 0), Size = UDim2.new(1, -200, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = card
+			local r = { k = i, num = num, name = name }
+			for n, d in { { "^", -1, -118 }, { "v", 1, -58 } } do
+				K.Button(scope, {
+					Name = n == 1 and "Up" or "Down", size_variant = "small", label_text = d[1], label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
+					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, d[3] + 52, 0.5, 0), Size = UDim2.fromOffset(52, 36),
+					on_activate = function() moveTo(r.k, r.k + d[2]) end,
+				}).Parent = card
+			end
+			card.Parent = holder
+			rows[i] = r
+		end
+		function refresh()
+			local keys = order()
+			for i, key in keys do
+				rows[i].key = key
+				rows[i].num:set(tostring(i))
+				rows[i].name:set(byKey[key].text)
+			end
+		end
+		refresh()
+		return { Refresh = refresh }
+	end
+
+	local function newBox(tabContent, title, icon, base)
+		local frame = Instance.new("Frame")
+		frame.Name = tostring(title) frame.BackgroundTransparency = 1 frame.Size = UDim2.new(1, -8, 0, 0) frame.AutomaticSize = Enum.AutomaticSize.Y
+		frame.LayoutOrder = base + nextOrder()
+		local fl = Instance.new("UIListLayout") fl.Padding = UDim.new(0, 8) fl.SortOrder = Enum.SortOrder.LayoutOrder fl.Parent = frame
+		frame.Parent = tabContent
+		local box = { _parent = frame }
+		local head = K.SectionHeading(scope, { Name = "Section", title = title, LayoutOrder = nextOrder() })
+		head.Parent = frame
+		function box:AddToggle(idx, cfg) return toggleWidget(self, idx, cfg or {}) end
+		function box:AddSlider(idx, cfg) return sliderWidget(self, idx, cfg) end
+		function box:AddDropdown(idx, cfg) return dropdownWidget(self, idx, cfg) end
+		function box:AddInput(idx, cfg) return inputWidget(self, idx, cfg or {}) end
+		function box:AddButton(a, b) return buttonWidget(self, a, b) end
+		function box:AddLabel(a, b) return labelWidget(self, a, b) end
+		function box:AddDivider() return {} end
+		function box:AddUIPassthrough(idx, cfg) return passthroughWidget(self, idx, cfg) end
+		function box:AddRankList(idx, o) return rankWidget(self, idx, o) end
+		return box
+	end
+
+	-- ===== window =====
+	local Window = {}
+	function Window:AddTab(name, icon)
+		local content = Instance.new("ScrollingFrame")
+		content.Name = name content.BackgroundTransparency = 1 content.BorderSizePixel = 0
+		content.ScrollBarThickness = 6 content.AutomaticCanvasSize = Enum.AutomaticSize.Y content.CanvasSize = UDim2.new()
+		content.Size = UDim2.new(1, 0, 1, 0) content.Visible = false
+		local ll = Instance.new("UIListLayout") ll.Padding = UDim.new(0, 10) ll.SortOrder = Enum.SortOrder.LayoutOrder ll.Parent = content
+		local pad = Instance.new("UIPadding") pad.PaddingTop = UDim.new(0, 8) pad.PaddingBottom = UDim.new(0, 24) pad.PaddingLeft = UDim.new(0, 4) pad.Parent = content
+		tabFrames[name] = content
+		if Lib._area then content.Parent = Lib._area end -- the shell builds its content when first opened, which may be before the tabs exist
+		local list = table.clone(peek(tabsState))
+		table.insert(list, { id = name, label = name })
+		tabsState:set(table.freeze(list))
+		if peek(selTab) == "" then selTab:set(name) end
+		task.defer(function() if Lib._show then Lib._show() end end)
+		local Tab = { Name = name, Groupboxes = {}, Tabboxes = {} }
+		function Tab:AddLeftGroupbox(t, i) return newBox(content, t, i, 0) end
+		function Tab:AddRightGroupbox(t, i) return newBox(content, t, i, 100000) end
+		Lib.Tabs[name] = Tab
+		return Tab
+	end
+
+	function Lib:CreateWindow(cfg)
+		local winTitle = cfg and cfg.Title or "Menu"
+		local function build_content(s)
+			local root = Instance.new("Frame")
+			root.Name = "Body" root.BackgroundTransparency = 1 root.Size = UDim2.fromScale(1, 1)
+			local bar = K.TabBar(s, {
+				Name = "Sections", direction = "vertical", tab_width = 204, gap = 12, ZIndex = 3, tabs = tabsState, selected = selTab,
+				on_select = function(id) selTab:set(id) end, Position = UDim2.new(0, 0, 0, 14),
+			})
+			bar.Parent = root
+			local area = Instance.new("Frame")
+			area.Name = "Area" area.BackgroundTransparency = 1 area.Position = UDim2.new(0, 232, 0, 0) area.Size = UDim2.new(1, -240, 1, 0) area.ClipsDescendants = true
+			area.Parent = root
+			Lib._area = area
+			for _, f in tabFrames do f.Parent = area end
+			local function show() for n, f in tabFrames do f.Visible = (n == peek(selTab)) end end
+			show()
+			s:Observer(selTab):onChange(show)
+			Lib._show = show
+			return { root }
+		end
+		local win = K.WindowShell(scope, {
+			Name = "ZenoWindow", title = winTitle, is_open = isOpen, accent = K.Accents.get("Settings"), icon = K.Icons.Windows.Settings,
+			on_close = function() isOpen:set(false) end, build_content = build_content,
+		})
+		win.Parent = gui
+		gui.Parent = LP:WaitForChild("PlayerGui")
+		if cfg and cfg.AutoShow then isOpen:set(true) end
+		Lib.Window = Window
+		return Window
+	end
+
+	function Lib:Toggle(v)
+		if v == nil then v = not peek(isOpen) end
+		isOpen:set(v and true or false)
+	end
+
+	-- toast: a small game-style card at the top centre
+	function Lib:Notify(a, b)
+		local text = type(a) == "table" and (a.Description or a.Title or "") or (a or "")
+		safe("notify", function()
+			local card = K.Card(scope, { Name = "Toast", variant = "empty", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 90), Size = UDim2.fromOffset(520, 56) })
+			K.Label(scope, { role = "body", size = 20, text = tostring(text), no_translate = true, Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(12, 0), TextXAlignment = Enum.TextXAlignment.Center }).Parent = card
+			card.Parent = gui
+			task.delay(tonumber(type(a) == "table" and a.Time or b) or 4, function() card:Destroy() end)
+		end)
+	end
+
+	table.insert(conns, UIS.InputBegan:Connect(function(i, gp)
+		if gp or i.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		local k = Lib.ToggleKeybind
+		if k and k.Value and i.KeyCode.Name == k.Value then Lib:Toggle() end
+	end))
+
+	function Lib:Unload()
+		if self.Unloaded then return end
+		self.Unloaded = true
+		for _, f in self._unload do pcall(f) end
+		for _, c in conns do c:Disconnect() end
+		pcall(function() isOpen:set(false) end)
+		task.delay(0.4, function() pcall(Fusion.doCleanup, scope) gui:Destroy() end)
+	end
+
+	return Lib
+end
