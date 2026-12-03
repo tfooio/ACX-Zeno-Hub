@@ -700,7 +700,7 @@ sm:AddToggle("AutoSummon", {
 	Tooltip = "Summons from anywhere until your gems would drop below the reserve, then switches itself off.",
 	Default = false,
 })
-sm:AddDropdown("SummonBanner", { Text = "Banner", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
+sm:AddDropdown("SummonBanner", { Text = "Banner", Icons = NATIVE and QX.WI or nil, Labels = { alien = "First King", pirate = "Fire Devil", ninja = "Wood Sage", city = "Solo Hunter", ant = "Ant Invasion" }, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
 sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2, Tooltip = "Max = the most your account can pull at once, read from the game (grows with merchant upgrades)." })
 sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only (the game ignores it above 10), one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
