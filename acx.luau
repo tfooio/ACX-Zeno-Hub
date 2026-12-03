@@ -31,7 +31,7 @@ if env.ACXUnload then pcall(env.ACXUnload) end -- re-running replaces the old co
 
 local REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/67c9cde7647456d60eec215257e938fbbe8688be/"
 local ROOT = "AnimeChampionsX"
-local QX = { flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt", stats = {}, cards = {} } -- helpers in one table: the main chunk is at Luau's 200-local limit
+local QX = { WI = { alien = "rbxassetid://127430896495255", pirate = "rbxassetid://118279788961151", ninja = "rbxassetid://106161431904990", city = "rbxassetid://71339235692533", ant = "rbxassetid://120569505279807" }, WL = { alien = "Blue Planet", pirate = "Pirate Town", ninja = "Land of Ninjas", city = "Curse City", ant = "Ant Invasion" }, flagSince = {}, bossFile = ROOT .. "/quest_boss_" .. LP.UserId .. ".txt", stats = {}, cards = {} } -- helpers in one table: the main chunk is at Luau's 200-local limit
 -- card counters survive place changes (the hub reloads in every new place) and reset each day, per account
 QX.statsFile = ROOT .. "/stats_" .. LP.UserId .. ".json"
 do
@@ -428,7 +428,7 @@ main:AddToggle("AutoFarm", {
 })
 main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1, Tooltip = "Which pack to fight first. Biggest Group = the pack with the most enemies." })
 -- emblems and names read from ReplicatedStorage.Config.OverworldMode.Worlds.<id> (emblemImage, displayName) on 2026-12-03
-main:AddDropdown("FarmWorld", { Text = "World", Icons = NATIVE and { alien = "rbxassetid://127430896495255", pirate = "rbxassetid://118279788961151", ninja = "rbxassetid://106161431904990", city = "rbxassetid://71339235692533", ant = "rbxassetid://120569505279807" } or nil, Labels = { alien = "Blue Planet", pirate = "Pirate Town", ninja = "Land of Ninjas", city = "Curse City", ant = "Ant Invasion" }, Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
+main:AddDropdown("FarmWorld", { Text = "World", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
 main:AddDropdown("FarmEnemies", { Text = "Enemies", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Fight packs with these enemies first, the rest only when none is around. The list fills with the enemies seen in the world you are in." })
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
@@ -700,7 +700,7 @@ sm:AddToggle("AutoSummon", {
 	Tooltip = "Summons from anywhere until your gems would drop below the reserve, then switches itself off.",
 	Default = false,
 })
-sm:AddDropdown("SummonBanner", { Text = "Banner", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
+sm:AddDropdown("SummonBanner", { Text = "Banner", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
 sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2, Tooltip = "Max = the most your account can pull at once, read from the game (grows with merchant upgrades)." })
 sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only (the game ignores it above 10), one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
@@ -1419,7 +1419,7 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 	RAID_NAMES[#RAID_NAMES + 1] = name
 	RAID_ID[name] = id
 end
-ab:AddDropdown("RaidChoice", { Text = "Raid", Values = RAID_NAMES, Default = 1 })
+ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = RAID_NAMES, Default = 1 })
 ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
 -- Tiers 1-10 are listed, locked ones marked. The game has no top tier (enemy level +5 per tier), but rewards stop growing at tier 5 and the full chest
 -- starts at tier 7 (RaidRun.lastGrowthTier / FULL_CHEST_TIER), so 10 is plenty. A locked pick plays the highest open tier. "Highest" = newest open tier.
@@ -1713,7 +1713,7 @@ end)
 local bs = Tabs.Farm:AddLeftGroupbox("Auto Boss Farm", "skull")
 QX.card(bs, "boss", { "AutoBoss" }, { "Boss" }, function() return ("Wins %d | Losses %d"):format(QX.stats.bossWon or 0, QX.stats.bossLost or 0) end)
 bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false, Tooltip = "Fights the chosen boss again and again for its gold and fruit. The boss must be cleared once already. Turns Auto Raid off." })
-bs:AddDropdown("BossWorld", { Text = "Boss", Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
+bs:AddDropdown("BossWorld", { Text = "Boss", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
 local bossHold = false -- true while Auto Boss owns the character in the overworld: the farm must not pull us off the gate between steps (it did after every Return)
 Toggles.AutoBoss:OnChanged(function()
 	if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
