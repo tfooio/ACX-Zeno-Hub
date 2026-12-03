@@ -153,10 +153,19 @@ return function(env)
 		local state = scope:Value(o.Value)
 		local function fmt(v) return (v == math.floor(v)) and string.format("%d", v) or string.format("%." .. math.max(rounding, 1) .. "f", v) end
 		local vbox = K.Card(scope, { Name = "ValueBox", variant = "field", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 10), Size = UDim2.fromOffset(120, 40) })
-		K.Label(scope, {
-			Name = "Value", no_translate = true, role = "numeral", size = 22, Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center,
-			text = scope:Computed(function(use) return fmt(use(state)) .. (cfg.Suffix or "") end),
-		}).Parent = vbox
+		local tb = Instance.new("TextBox") -- typeable value: type a number, Enter or click away applies it
+		tb.Name = "Value" tb.BackgroundTransparency = 1 tb.Size = UDim2.new(1, -12, 1, 0) tb.Position = UDim2.fromOffset(6, 0)
+		tb.ClearTextOnFocus = false tb.TextSize = 22 tb.TextColor3 = Color3.new(1, 1, 1) tb.ClipsDescendants = true
+		tb.Font = Enum.Font.GothamBold tb.Text = fmt(o.Value) .. (cfg.Suffix or "")
+		tb.Parent = vbox
+		local function show() if not tb:IsFocused() then tb.Text = fmt(o.Value) .. (cfg.Suffix or "") end end
+		tb.Focused:Connect(function() tb.Text = fmt(o.Value) end)
+		tb.FocusLost:Connect(function()
+			local n = tonumber(tb.Text:match("-?%d+%.?%d*"))
+			if n then o:SetValue(n) end
+			tb.Text = fmt(o.Value) .. (cfg.Suffix or "")
+		end)
+		scope:Observer(state):onChange(show)
 		vbox.Parent = card
 		function o:SetValue(v)
 			v = math.clamp(tonumber(v) or self.Min, self.Min, self.Max)
