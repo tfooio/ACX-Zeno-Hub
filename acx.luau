@@ -701,6 +701,27 @@ sm:AddToggle("AutoSummon", {
 	Default = false,
 })
 sm:AddDropdown("SummonBanner", { Text = "Banner", Icons = NATIVE and QX.WI or nil, Labels = { alien = "First King", pirate = "Fire Devil", ninja = "Wood Sage", city = "Solo Hunter", ant = "Ant Invasion" }, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
+QX.pityLabel = sm:AddLabel("Pity: loading", true)
+task.spawn(function() -- pity counts of the selected banner, from the game's own data (BannerConfig.pityPulls + Data.SummonPity)
+	local lastErr
+	while task.wait(3) do
+		local ok, text = xpcall(function()
+			local RS = game:GetService("ReplicatedStorage")
+			if setthreadidentity then setthreadidentity(2) end
+			local banner = Options.SummonBanner.Value
+			local cfg = require(RS.Config.BannerConfig)[banner]
+			if not cfg then return "Pity: no banner for this world" end
+			local mine = (require(RS.Packages.Fusion).peek(require(RS.Client.services.ClientDataService).Fusion.SummonPity) or {})[banner] or {}
+			local parts = {}
+			for _, r in { "Legendary", "Mythic", "Secret" } do
+				if cfg.pityPulls and cfg.pityPulls[r] then parts[#parts + 1] = ("%s %d/%d"):format(r, mine[r] or 0, cfg.pityPulls[r]) end
+			end
+			return "Pity: " .. table.concat(parts, "  |  ")
+		end, debug.traceback)
+		if ok then QX.setLabel(QX.pityLabel, text) lastErr = nil
+		elseif lastErr ~= text then lastErr = text log("ERROR pity label", text) end
+	end
+end)
 sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2, Tooltip = "Max = the most your account can pull at once, read from the game (grows with merchant upgrades)." })
 sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only (the game ignores it above 10), one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
