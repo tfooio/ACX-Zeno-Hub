@@ -110,7 +110,8 @@ local SaveManager = fetch("addons/SaveManager.lua")
 -- Native window (2026-12-03): the same widget calls drawn with the game's own UI kit (native_ui.luau). Any failure falls back to Obsidian, logged once.
 local NATIVE = false
 do
-	local okn, mk = pcall(function() return isfile("AnimeChampionsX/native_ui.luau") and loadstring(readfile("AnimeChampionsX/native_ui.luau")) end)
+	local okn, mk, perr = pcall(function() if not isfile("AnimeChampionsX/native_ui.luau") then return nil end return loadstring(readfile("AnimeChampionsX/native_ui.luau")) end)
+	if okn and not mk then log("ERROR native_ui did not load, using Obsidian", tostring(perr)) end
 	if getgenv().ACXNoNative then mk = nil end
 	if okn and mk then
 		local okb, nlib, why = pcall(function() return mk()({ log = log }) end)
@@ -426,7 +427,8 @@ main:AddToggle("AutoFarm", {
 	Callback = function(on) if not on then setStatus("Auto Farm: off") end end,
 })
 main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1, Tooltip = "Which pack to fight first. Biggest Group = the pack with the most enemies." })
-main:AddDropdown("FarmWorld", { Text = "World", Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
+-- emblems and names read from ReplicatedStorage.Config.OverworldMode.Worlds.<id> (emblemImage, displayName) on 2026-12-03
+main:AddDropdown("FarmWorld", { Text = "World", Icons = NATIVE and { alien = "rbxassetid://127430896495255", pirate = "rbxassetid://118279788961151", ninja = "rbxassetid://106161431904990", city = "rbxassetid://71339235692533", ant = "rbxassetid://120569505279807" } or nil, Labels = { alien = "Blue Planet", pirate = "Pirate Town", ninja = "Land of Ninjas", city = "Curse City", ant = "Ant Invasion" }, Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
 main:AddDropdown("FarmEnemies", { Text = "Enemies", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Fight packs with these enemies first, the rest only when none is around. The list fills with the enemies seen in the world you are in." })
 main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
 main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
@@ -1861,7 +1863,7 @@ qa:AddToggle("QuestBosses", { Text = "Fight world bosses", Default = false, Tool
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
 qa:AddToggle("AutoSideQuest", { Text = "Auto Side Quest", Default = false, Tooltip = "Does the quest lines that are not a world's main line (earlier world first), with the same steps as Auto Quest. Quests that need a game pass are skipped. Turns Auto Quest, Auto Raid and Auto Boss off." })
 Toggles.AutoSideQuest:OnChanged(function()
-	if not Toggles.AutoSideQuest.Value then questWant = nil if not Toggles.AutoQuest.Value then questAutoAttackOff() end end
+	if not Toggles.AutoSideQuest.Value then questWant = nil if not Toggles.AutoQuest.Value and env.ACXQuestAAOff then env.ACXQuestAAOff() end end
 	if Toggles.AutoSideQuest.Value then
 		if Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
@@ -1869,7 +1871,7 @@ Toggles.AutoSideQuest:OnChanged(function()
 	end
 end)
 Toggles.AutoQuest:OnChanged(function()
-	if not Toggles.AutoQuest.Value then questWant = nil if not Toggles.AutoSideQuest.Value then questAutoAttackOff() end end
+	if not Toggles.AutoQuest.Value then questWant = nil if not Toggles.AutoSideQuest.Value and env.ACXQuestAAOff then env.ACXQuestAAOff() end end
 	if Toggles.AutoQuest.Value then
 		if Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
@@ -2334,6 +2336,7 @@ local function questAutoAttackOff()
 	local g = bind()
 	if g.N and g.N.SetAutoAttack then g.N.SetAutoAttack:FireServer(false) log("INFO quest: the game's Auto Attack is off again") end
 end
+env.ACXQuestAAOff = questAutoAttackOff -- the quest toggles above this point are built earlier and could only see a nil global (bug found 2026-12-03)
 -- Mission objective (UNVERIFIED live when written): the game's Go button warps to the giver (HubWarp.npc), then Lobby.OpenMission(missionId) = Lobby_SetChosenMission,
 -- and the run starts with Lobby.SetReady(true, 1) like a raid. The mission is a fight in the instance place; winning it once meets the objective. The hub reloads in the
 -- instance, so which mission is running is kept in a file; there Auto Farm fights, and on the result the chest is opened and "lobby" (Return) is voted.
@@ -3076,6 +3079,7 @@ local function isBuilding(d) -- numbered decoration houses/towers in a map's Geo
 end
 local function perfInstance(d)
 	if underMine(d) or d:IsA("Terrain") then return end
+	if d.Name:find("Water") or (d.Parent and d.Parent.Name:find("Water")) then return end -- ClientWaterService spams "WaterFlat parent is locked" when these are destroyed
 	local cls = d.ClassName
 	if d.Parent and d.Parent.Name == "WindShakeGroups" then -- swaying foliage
 		d:Destroy()
@@ -3183,9 +3187,17 @@ Library:OnUnload(function() if perfConn then perfConn:Disconnect() end pcall(Run
 -- The side buttons change per place (raid: Quests/Results/Forfeit; hub: many more), so the clone goes into HUD.Left.Buttons (a vertical list the game sizes itself),
 -- last in order, instead of a grid cell. Found live 2026-12-03: Buttons holds UIListLayout + Grid + SeasonPass. The game rebuilds its HUD on place change, so a 1 s watcher re-adds it.
 task.spawn(function()
-	local clone
+	local clone, wrap, wrapScale
+	local lg = Instance.new("ScreenGui")
+	lg.Name = "ZenoLauncher" lg.ResetOnSpawn = false lg.DisplayOrder = 5 lg.IgnoreGuiInset = true lg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	lg.Parent = LP.PlayerGui
+	local function hudButtons()
+		local h = LP.PlayerGui:FindFirstChild("HUD")
+		local l = h and h:FindFirstChild("Left")
+		return l and l:FindFirstChild("Buttons")
+	end
 	local function build()
-		local btns = LP.PlayerGui:FindFirstChild("HUD") and LP.PlayerGui.HUD:FindFirstChild("Left") and LP.PlayerGui.HUD.Left:FindFirstChild("Buttons")
+		local btns = hudButtons()
 		local grid = btns and btns:FindFirstChild("Grid")
 		local tpl = grid and (grid:FindFirstChild("Quests") or grid:FindFirstChildWhichIsA("Frame"))
 		if not tpl then return end
@@ -3196,33 +3208,61 @@ task.spawn(function()
 		end
 		local lbl = clone:FindFirstChild("ButtonLabel", true)
 		if lbl then lbl.Text = "Zeno" end
-		clone.Name = "ZenoLauncher"
-		clone.Size = tpl.Size -- fixed 126 px cell; the list does the placing, not the grid
-		clone.LayoutOrder = 100
+		clone.Name = "ZenoButton"
+		clone.AnchorPoint = Vector2.zero -- the grid cell template may carry an anchor that shifts it
 		clone.Visible = true
 		local click = clone:FindFirstChild("Button", true)
 		if click then click.MouseButton1Click:Connect(function() Library:Toggle() end) end
-		clone.Parent = btns
+		-- the game draws these buttons inside two UIScales, so the clone gets a 126 px wrapper that we scale ourselves
+		wrap = Instance.new("Frame")
+		wrap.Name = "ZenoButtonHost" wrap.BackgroundTransparency = 1 wrap.Size = UDim2.fromOffset(126, 126)
+		wrapScale = Instance.new("UIScale") wrapScale.Parent = wrap
+		clone.Size = UDim2.fromOffset(126, 126)
+		clone.Position = UDim2.new()
+		clone.Parent = wrap
+		wrap.Parent = lg
+	end
+	-- Placement: under the game's own side buttons while the HUD is on screen (their number changes per place), otherwise a fixed spot on the left, so the button is always there.
+	local function place()
+		local btns = hudButtons()
+		local grid = btns and btns:FindFirstChild("Grid")
+		local size = 97
+		local x, y = 22, workspace.CurrentCamera.ViewportSize.Y * 0.5
+		if btns and grid and btns.AbsolutePosition.X >= 0 and btns.AbsolutePosition.Y > 0 then
+			local tpl = grid:FindFirstChild("Quests") or grid:FindFirstChildWhichIsA("Frame")
+			if tpl and tpl.AbsoluteSize.X > 0 then size = tpl.AbsoluteSize.X end
+			x = btns.AbsolutePosition.X
+			local bottom = grid.Visible and (grid.AbsolutePosition.Y + grid.AbsoluteSize.Y) or btns.AbsolutePosition.Y
+			local sp = btns:FindFirstChild("SeasonPass")
+			if sp and sp.Visible then bottom = math.max(bottom, sp.AbsolutePosition.Y + sp.AbsoluteSize.Y) end
+			y = bottom + 10
+			y += game:GetService("GuiService"):GetGuiInset().Y -- measured live 2026-12-03: the HUD reports positions without the top bar, our gui starts at the screen edge
+		end
+		wrapScale.Scale = size / 126
+		wrap.Position = UDim2.fromOffset(x, y)
 	end
 	local function keyText() -- the badge on the game's own buttons shows the key (M, J, H ...); ours follows the menu keybind setting
-		local k = Options.MenuKeybind and Options.MenuKeybind.Value or "K"
+		local k = Options.MenuKeybind and Options.MenuKeybind.Value or "P"
 		return (k:gsub("^Right", "R"):gsub("^Left", "L"):gsub("Control", "Ctrl"))
 	end
 	while alive do
 		local ok, err = xpcall(function()
 			if not (clone and clone:IsDescendantOf(game)) then build() end
-			local kl = clone and clone:FindFirstChild("Key", true)
-			if kl and kl:IsA("TextLabel") and kl.Text ~= keyText() then kl.Text = keyText() end
+			if clone then
+				place()
+				local kl = clone:FindFirstChild("Key", true)
+				if kl and kl:IsA("TextLabel") and kl.Text ~= keyText() then kl.Text = keyText() end
+			end
 		end, debug.traceback)
 		if not ok then log("ERROR launcher", err) task.wait(5) end
-		task.wait(1)
+		task.wait(0.5)
 	end
-	if clone then clone:Destroy() end
+	lg:Destroy()
 end)
 
 -- ===== SETTINGS + per-account autosave =====
 local set = Tabs.Settings:AddLeftGroupbox("Menu", "wrench")
-set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "K", NoUI = true, Text = "Menu keybind" })
+set:AddLabel("Menu keybind"):AddKeyPicker("MenuKeybind", { Default = "P", NoUI = true, Text = "Menu keybind" })
 set:AddButton("Unload", function() Library:Unload() end)
 Library.ToggleKeybind = Options.MenuKeybind
 
@@ -3283,6 +3323,10 @@ if isfile(autoPath) then
 		log("INFO autosave: file AutoRaid", tostring(fileRaid), "RaidTier", tostring(fileTier), "| live AutoRaid", tostring(Toggles.AutoRaid.Value), "RaidTier", tostring(Options.RaidTier.Value))
 	end)
 end
+task.delay(4, function() -- after the deferred config load
+	local kb = Options.MenuKeybind
+	if kb and (kb.Value == "RightShift" or kb.Value == "RightControl") then kb:SetValue("P") end
+end)
 local function mayAutosave() -- never write the defaults over a saved value that has not been restored yet (gives up after 2 minutes), nor a half torn-down config
 	if not (Toggles.AutoRaid and Toggles.AutoFarm and Options.RaidTier and Options.Priority) then return false end -- AutoRaid/AutoFarm are toggles, the others options
 	return next(pendingRestore) == nil or os.clock() - startedAt > 120

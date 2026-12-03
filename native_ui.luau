@@ -62,6 +62,21 @@ return function(env)
 	local order = 0
 	local function nextOrder() order += 1 return order end
 
+	-- Title Case for every label the player reads (owner rule 2026-12-03). Keeps words that already have capitals (FPS, HP, x2); small words stay lower inside a title.
+	local SMALL = { a = 1, an = 1, the = 1, of = 1, to = 1, ["in"] = 1, on = 1, at = 1, ["for"] = 1, ["and"] = 1, ["or"] = 1, vs = 1, per = 1, as = 1, by = 1, with = 1, from = 1 }
+	local function tc(str)
+		str = tostring(str or "")
+		local n = 0
+		return (str:gsub("(%S+)", function(w)
+			n += 1
+			if w:find("%u", 2) or w:find("%d") and not w:find("%a%a") then return w end
+			local bare = w:lower():gsub("[%p]", "")
+			if n > 1 and SMALL[bare] then return w:lower() end
+			return (w:gsub("^(%p*)(%l)", function(pre, c) return pre .. c:upper() end))
+		end))
+	end
+	Lib.TitleCase = tc
+
 	-- ===== row building blocks (sizes in the window's reference pixels; the shell scales them) =====
 	local ROW_H, ROW_H2 = 64, 88
 	local function newRow(parent, title, desc, rowH, rightW)
@@ -84,12 +99,12 @@ return function(env)
 				col.Name = "Text" col.BackgroundTransparency = 1 col.Position = UDim2.fromOffset(17, 8) col.Size = UDim2.new(1, -17 - rightW, 0, 0) col.AutomaticSize = Enum.AutomaticSize.Y
 				local l = Instance.new("UIListLayout") l.Padding = UDim.new(0, 2) l.SortOrder = Enum.SortOrder.LayoutOrder l.Parent = col
 				local pd = Instance.new("UIPadding") pd.PaddingBottom = UDim.new(0, 12) pd.Parent = col
-				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = title, no_translate = true, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34) })
+				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34) })
 				tl.Parent = col
 				K.Label(scope, { Name = "Description", role = "caption", size = 17, min_size = 11, text = desc, no_translate = true, LayoutOrder = 2, auto_height = true, Size = UDim2.new(1, 0, 0, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = col
 				col.Parent = card
 			else
-				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = title, no_translate = true, Position = UDim2.new(0, 17, 0.5, -17), Size = UDim2.new(1, -17 - rightW, 0, 34) })
+				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, Position = UDim2.new(0, 17, 0.5, -17), Size = UDim2.new(1, -17 - rightW, 0, 34) })
 				tl.Parent = card
 			end
 		end
@@ -165,8 +180,8 @@ return function(env)
 		local cfg = type(a) == "table" and a or { Text = a, Func = b }
 		local card = newRow(box._parent, nil, nil, 64)
 		local o = { Type = "Button", Text = cfg.Text }
-		local label = scope:Value(cfg.Text or "")
-		function o:SetText(t) label:set(t) self.Text = t end
+		local label = scope:Value(tc(cfg.Text or ""))
+		function o:SetText(t) label:set(tc(t)) self.Text = t end
 		function o:SetVisible(v) card.Visible = v end
 		K.Button(scope, {
 			Name = "Button", size_variant = "small", label_text = label, label_no_translate = true,
@@ -275,19 +290,51 @@ return function(env)
 		local holder = Instance.new("Frame")
 		holder.Name = "Holder" holder.BackgroundTransparency = 1 holder.Size = UDim2.fromScale(1, 1) holder.Parent = card
 		local build
+		local iconMode = cfg.Icons ~= nil and not multi
 		if not multi then
 			local state = scope:Value(o.Value)
+			local sels = {}
+			local shownName = scope:Value("")
+			local function paintSel()
+				for v, st in sels do st:set(o.Value == v) end
+				shownName:set(o.Value and tc((cfg.Labels and cfg.Labels[o.Value]) or o.Value) or "")
+			end
 			function o:SetValue(v)
 				v = norm(v)
 				if v == self.Value then return end
 				self.Value = v
 				state:set(v)
+				paintSel()
 				self:_fire()
 			end
+			local tilesCard
 			function build()
 				holder:ClearAllChildren()
+				if iconMode then
+					if tilesCard then tilesCard:Destroy() end
+					sels = {}
+					tilesCard = K.Card(scope, { Name = "Choices", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+					local g = Instance.new("UIGridLayout") g.CellSize = UDim2.fromOffset(124, 136) g.CellPadding = UDim2.fromOffset(10, 10) g.SortOrder = Enum.SortOrder.LayoutOrder g.Parent = tilesCard
+					local pd = Instance.new("UIPadding") pd.PaddingTop = UDim.new(0, 12) pd.PaddingBottom = UDim.new(0, 12) pd.PaddingLeft = UDim.new(0, 12) pd.Parent = tilesCard
+					for i, v in values do
+						local st = scope:Value(o.Value == v)
+						sels[v] = st
+						local tile = K.Card(scope, { Name = "Tile", variant = "card", selected = st, LayoutOrder = i, Size = UDim2.fromOffset(124, 136) })
+						local img = Instance.new("ImageLabel")
+						img.BackgroundTransparency = 1 img.Size = UDim2.fromOffset(78, 78) img.Position = UDim2.new(0.5, -39, 0, 8) img.ScaleType = Enum.ScaleType.Fit
+						img.Image = cfg.Icons[v] or "" img.Parent = tile
+						K.Label(scope, { role = "body", size = 17, min_size = 11, text = tc((cfg.Labels and cfg.Labels[v]) or v), no_translate = true, Position = UDim2.new(0, 4, 0, 90), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+						local hit = Instance.new("TextButton") hit.Text = "" hit.BackgroundTransparency = 1 hit.Size = UDim2.fromScale(1, 1) hit.ZIndex = 5 hit.Parent = tile
+						hit.Activated:Connect(function() o:SetValue(v) end)
+						tile.Parent = tilesCard
+					end
+					tilesCard.Parent = box._parent
+					K.Label(scope, { role = "heading", size = 22, text = shownName, no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 34), TextXAlignment = Enum.TextXAlignment.Right }).Parent = holder
+					paintSel()
+					return
+				end
 				local opts = {}
-				for _, v in values do table.insert(opts, { value = v, label = v, no_translate = true }) end
+				for _, v in values do table.insert(opts, { value = v, label = tc(v), no_translate = true }) end
 				K.Dropdown(scope, {
 					Name = "Choice", options = opts, value = state, on_change = function(v) o:SetValue(v) end, is_open_output = open,
 					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
@@ -298,7 +345,7 @@ return function(env)
 			local function refreshSummary()
 				local names = {}
 				for _, v in values do if o.Value[v] then names[#names + 1] = v end end
-				summary:set(#names == 0 and "None" or (#names <= 2 and table.concat(names, ", ") or (#names .. " selected")))
+				summary:set(#names == 0 and "None" or (#names <= 2 and tc(table.concat(names, ", ")) or (#names .. " Selected")))
 			end
 			local listFrame
 			local listCard = K.Card(scope, { Name = "Options", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), Visible = false })
@@ -316,7 +363,7 @@ return function(env)
 						r.Text = "" r.BackgroundTransparency = 1 r.Size = UDim2.new(1, -8, 0, 36) r.LayoutOrder = i
 						local ticked = scope:Value(o.Value[v] == true)
 						K.TickBox(scope, { Name = "Tick", ticked = ticked, size = 28, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0) }).Parent = r
-						K.Label(scope, { Name = "Name", role = "body", size = 20, text = v, no_translate = true, Position = UDim2.new(0, 44, 0, 0), Size = UDim2.new(1, -50, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
+						K.Label(scope, { Name = "Name", role = "body", size = 20, text = tc(v), no_translate = true, Position = UDim2.new(0, 44, 0, 0), Size = UDim2.new(1, -50, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
 						r.Activated:Connect(function()
 							local nv = table.clone(o.Value)
 							nv[v] = (not nv[v]) or nil
@@ -422,7 +469,7 @@ return function(env)
 			for i, key in keys do
 				rows[i].key = key
 				rows[i].num:set(tostring(i))
-				rows[i].name:set(byKey[key].text)
+				rows[i].name:set(tc(byKey[key].text))
 			end
 		end
 		refresh()
@@ -436,7 +483,7 @@ return function(env)
 		local fl = Instance.new("UIListLayout") fl.Padding = UDim.new(0, 8) fl.SortOrder = Enum.SortOrder.LayoutOrder fl.Parent = frame
 		frame.Parent = tabContent
 		local box = { _parent = frame }
-		local head = K.SectionHeading(scope, { Name = "Section", title = title, LayoutOrder = nextOrder() })
+		local head = K.SectionHeading(scope, { Name = "Section", title = tc(title), LayoutOrder = nextOrder() })
 		head.Parent = frame
 		function box:AddToggle(idx, cfg) return toggleWidget(self, idx, cfg or {}) end
 		function box:AddSlider(idx, cfg) return sliderWidget(self, idx, cfg) end
@@ -462,7 +509,7 @@ return function(env)
 		tabFrames[name] = content
 		if Lib._area then content.Parent = Lib._area end -- the shell builds its content when first opened, which may be before the tabs exist
 		local list = table.clone(peek(tabsState))
-		table.insert(list, { id = name, label = name })
+		table.insert(list, { id = name, label = tc(name) })
 		tabsState:set(table.freeze(list))
 		if peek(selTab) == "" then selTab:set(name) end
 		task.defer(function() if Lib._show then Lib._show() end end)
@@ -495,7 +542,7 @@ return function(env)
 			return { root }
 		end
 		local win = K.WindowShell(scope, {
-			Name = "ZenoWindow", title = winTitle, is_open = isOpen, accent = K.Accents.get("Settings"), icon = K.Icons.Windows.Settings,
+			Name = "ZenoWindow", title = tc(winTitle), is_open = isOpen, accent = K.Accents.get("Settings"), icon = K.Icons.Windows.Settings,
 			on_close = function() isOpen:set(false) end, build_content = build_content,
 		})
 		win.Parent = gui
