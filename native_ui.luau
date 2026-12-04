@@ -573,6 +573,54 @@ return function(env)
 		return o
 	end
 
+	-- Slot picker: one tile per trait slot showing that slot's current trait (icon + name), selectable like a dropdown. Value "Slot 1" / "Slot 2" (Type stays "Dropdown" for saving).
+	-- cfg.Describe(slot "1"|"2") -> { icon, name, locked }; call o:Redraw() when the champion or its traits change. A locked slot cannot be selected.
+	local function slotPickerWidget(box, idx, cfg)
+		local slots = { "Slot 1", "Slot 2" }
+		newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 20)
+		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = false, Values = slots, Value = slots[1], Text = cfg.Text })
+		local tilesCard = K.Card(scope, { Name = "Slots", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+		local g = Instance.new("UIGridLayout") g.CellSize = UDim2.new(0.5, -12, 0, 150) g.CellPadding = UDim2.fromOffset(12, 10) g.SortOrder = Enum.SortOrder.LayoutOrder g.Parent = tilesCard
+		local pd = Instance.new("UIPadding") pd.PaddingTop = UDim.new(0, 12) pd.PaddingBottom = UDim.new(0, 12) pd.PaddingLeft = UDim.new(0, 12) pd.PaddingRight = UDim.new(0, 12) pd.Parent = tilesCard
+		local tiles = {}
+		for i, v in slots do
+			local st = scope:Value(o.Value == v)
+			local nameV = scope:Value("")
+			local tile = K.Card(scope, { Name = "Tile", variant = "card", selected = st, LayoutOrder = i, Size = UDim2.new(0.5, -12, 0, 150) })
+			K.Label(scope, { role = "heading", size = 20, min_size = 12, text = v, no_translate = true, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 24), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+			local img = Instance.new("ImageLabel")
+			img.BackgroundTransparency = 1 img.Size = UDim2.fromOffset(64, 64) img.Position = UDim2.new(0.5, -32, 0, 34) img.ScaleType = Enum.ScaleType.Fit img.Parent = tile
+			K.Label(scope, { role = "body", size = 18, min_size = 11, text = nameV, no_translate = true, Position = UDim2.new(0, 4, 0, 102), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+			local hit = Instance.new("TextButton") hit.Text = "" hit.BackgroundTransparency = 1 hit.Size = UDim2.fromScale(1, 1) hit.ZIndex = 5 hit.Parent = tile
+			hit.Activated:Connect(function() o:SetValue(v) end)
+			tile.Parent = tilesCard
+			tiles[v] = { st = st, name = nameV, img = img, locked = false }
+		end
+		tilesCard.Parent = box._parent
+		local function paint() for v, t in tiles do t.st:set(o.Value == v) end end
+		function o:SetValue(v)
+			if type(v) == "number" then v = slots[v] end
+			if not tiles[v] or v == self.Value or tiles[v].locked then return end
+			self.Value = v
+			paint()
+			self:_fire()
+		end
+		function o:SetValues() end
+		function o:Redraw()
+			for i, v in slots do
+				local t = tiles[v]
+				local d = cfg.Describe and cfg.Describe(tostring(i)) or {}
+				t.locked = d.locked == true
+				t.img.Image = d.icon or ""
+				t.img.ImageTransparency = t.locked and 0.65 or 0
+				t.name:set(tc(d.name or "Empty"))
+			end
+		end
+		function o:SetVisible(v) tilesCard.Visible = v end
+		o:Redraw()
+		return o
+	end
+
 	local function passthroughWidget(box, idx, cfg)
 		local f = Instance.new("Frame")
 		f.Name = tostring(idx) f.BackgroundTransparency = 1 f.LayoutOrder = nextOrder() f.Size = UDim2.new(1, 0, 0, cfg.Height or 100)
@@ -652,6 +700,7 @@ return function(env)
 		function box:AddUIPassthrough(idx, cfg) return passthroughWidget(self, idx, cfg) end
 		function box:AddRankList(idx, o) return rankWidget(self, idx, o) end
 		function box:AddTraitGrid(idx, cfg) return traitGridWidget(self, idx, cfg or {}) end
+		function box:AddSlotPicker(idx, cfg) return slotPickerWidget(self, idx, cfg or {}) end
 		if K.Pick then function box:AddChampionPicker(idx, cfg) return championPickerWidget(self, idx, cfg or {}) end end
 		return box
 	end

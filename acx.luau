@@ -1064,6 +1064,7 @@ do -- scoped: the file is at Luau's 200-local limit
 local tr = Tabs.Units:AddRightGroupbox("Trait Reroll", "shuffle")
 QX.card(tr, "trait", { "AutoTrait" }, { "Trait" }, function() return ("Trait rolls %d"):format(QX.stats.traitRolls or 0) end)
 tr:AddToggle("AutoTrait", { Text = "Auto Trait Reroll", Default = false, Tooltip = "Spends 1 trait token per roll until the slot has one of the wanted traits, then stops. Never rerolls away a wanted trait." })
+local traitUid, traitId = {}, {} -- dropdown label -> champion uid / trait id
 if tr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
 	tr:AddChampionPicker("TraitUnit", { Text = "Champion", Tooltip = "The champion to reroll.", Subtitle = "Select a champion to reroll", Describe = function(uid)
 		local g = bind()
@@ -1075,13 +1076,25 @@ if tr.AddChampionPicker then -- the game's own champion popup; its value is the 
 else
 	tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
 end
-tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
+if tr.AddSlotPicker then -- two tiles that show what each slot holds now
+	tr:AddSlotPicker("TraitSlot", { Text = "Slot", Tooltip = "Pick the trait slot to reroll. Slot 2 unlocks at 2 stars.", Describe = function(slot)
+		local g = bind()
+		local uid = g.Data and (traitUid[Options.TraitUnit.Value] or Options.TraitUnit.Value)
+		local c = uid and (g.Data:get("Champions") or {})[uid]
+		if not (c and g.TD) then return {} end
+		if not g.TD.isSlotUnlocked(c, slot) then return { name = ("Locked: %d Stars"):format(g.TD.getSlotStarRequirement(slot)), locked = true } end
+		local id = c.traits and c.traits[slot]
+		local d = id and g.TD.tryGet(id)
+		return { name = d and d.displayName or "Empty", icon = d and type(d.icon) == "string" and d.icon or nil }
+	end })
+else
+	tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
+end
 -- Wanted traits: the game's Auto-Reroll popup layout when the native window is on (rarity sections, All ticks), a plain multi list on the Obsidian fallback.
 if tr.AddTraitGrid then tr:AddTraitGrid("TraitWant", { Text = "Wanted traits" })
 else tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Stops on any of these. Nothing is rolled until you pick at least one." }) end
 tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0, Tooltip = "Stops after this many rolls so a bad streak cannot drain your tokens. Each roll costs 1 trait token." })
 local traitCur = tr:AddLabel("", true)
-local traitUid, traitId = {}, {} -- dropdown label -> champion uid / trait id
 local function refreshTraitLists()
 	local g = bind()
 	if not (g.Data and g.TD and g.TAR and g.RC) then return end
@@ -1133,6 +1146,7 @@ local traitRuns = 0 -- rolls in the current run (reset when the toggle is switch
 -- pauses, widens the gap between rolls and carries on; it only stops after TRAIT_SLOW_MAX slow-downs in a row with no roll between them.
 local TRAIT_SLOW_MAX = 8
 local traitGap, traitSlow = 0, 0 -- seconds between rolls, consecutive slow-downs
+local traitKey = "" -- what the slot tiles were last painted for
 local function traitStop(text) -- the run is over: switch the toggle off and say why
 	Toggles.AutoTrait:SetValue(false)
 	setBit("claim", "Trait: " .. text)
@@ -1201,10 +1215,17 @@ task.spawn(function()
 		local g = bind()
 		local uid = (traitUid[Options.TraitUnit.Value] or Options.TraitUnit.Value)
 		local c = uid and g.Data and (g.Data:get("Champions") or {})[uid]
-		if c and g.TD then -- show what the slot holds now, like the game's own window
-			local t = c.traits and c.traits[Options.TraitSlot.Value == "Slot 2" and "2" or "1"]
-			local text = ("Now: %s | Tokens: %d"):format(t and g.TD.get(t).displayName or "none", (g.Data:get("Items") or {})[g.TD.REROLL_CURRENCY] or 0)
+		if c and g.TD then
+			local text = ("Trait Tokens: %d"):format((g.Data:get("Items") or {})[g.TD.REROLL_CURRENCY] or 0)
 			if traitCur.Text ~= text then traitCur:SetText(text) end
+		end
+		local key = c and table.concat({ uid, tostring(c.traits and c.traits["1"]), tostring(c.traits and c.traits["2"]), tostring(c.stars) }, "|") or ""
+		if key ~= traitKey then -- the champion or its traits changed: repaint the slot tiles, and drop a slot that is locked for this champion
+			traitKey = key
+			if Options.TraitSlot.Redraw then
+				Options.TraitSlot:Redraw()
+				if Options.TraitSlot.Value == "Slot 2" and c and g.TD and not g.TD.isSlotUnlocked(c, "2") then Options.TraitSlot:SetValue("Slot 1") end
+			end
 		end
 		if Toggles.AutoTrait.Value then
 			local ok, err = xpcall(traitStep, debug.traceback)
