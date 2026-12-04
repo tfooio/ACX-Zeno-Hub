@@ -3258,7 +3258,7 @@ local function collect()
 end
 local function curKey() local m = Options.TeamMode.Value return m and mapKey[m] and mapKey[m][Options.TeamMap.Value] or (m and m:lower()) or "farm" end
 if tm.AddTeamRow then -- all slots side by side in one row; a champion another slot already holds cannot be picked again
-	tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
+	local teamRow = tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
 		Taken = function(idx)
 			local t = {}
 			for i = 1, slotMax do local n = "TeamSlot" .. i local v = n ~= idx and Options[n].Value if type(v) == "string" and v ~= "" then t[v] = true end end
@@ -3272,6 +3272,16 @@ if tm.AddTeamRow then -- all slots side by side in one row; a champion another s
 			local okd, d = pcall(g.CD.get, c.id)
 			return ("%s%s"):format(okd and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
 		end })
+	-- an open Mode/Map list overlaps the slot buttons below it and the last entry ("A class is banned") lost the click to them (owner 2026-12-04):
+	-- while a list is open the slot buttons are switched off
+	for _, name in { "TeamMode", "TeamMap" } do
+		local row = Options[name].Row
+		if row and teamRow then
+			row:GetPropertyChangedSignal("ZIndex"):Connect(function()
+				for _, d in teamRow:GetDescendants() do if d:IsA("GuiButton") then d.Interactable = row.ZIndex <= 1 end end
+			end)
+		end
+	end
 	for i = 1, slotMax do
 		Options["TeamSlot" .. i]:OnChanged(function()
 			if loading then return end

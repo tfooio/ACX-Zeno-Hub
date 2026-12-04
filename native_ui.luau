@@ -300,6 +300,7 @@ return function(env)
 		local values = table.clone(cfg.Values or {})
 		local card, open = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 320)
 		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = multi, Values = values, Callback = cfg.Callback, Text = cfg.Text, Value = multi and {} or nil })
+		o.Row = card -- its ZIndex is 2 while the list is open (lets a caller disable what the list covers)
 		local function norm(d)
 			if multi then
 				local r = {}
@@ -746,6 +747,7 @@ return function(env)
 				c.Text = (cfg.Text or "Team") .. " " .. i
 				championPickerWidget(self, prefix .. i, c)
 			end
+			return card
 		end end
 		return box
 	end
