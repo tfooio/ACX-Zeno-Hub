@@ -1824,6 +1824,15 @@ task.spawn(function()
 						return
 					end
 					QX.readySince = nil
+					-- Update 1: 15 raid wins per hour (RaidRun.allowance*, data RaidAllowance {period, used}); past the cap the server refuses every start, so wait for the refill.
+					local capWait = require(RS.Config.RaidRun).allowanceWait(g.Data:get("RaidAllowance"), os.time())
+					if capWait > 0 then
+						setBit("raid", ("Raid: 15 wins/hour cap reached, next one in %d:%02d"):format(capWait // 60, capWait % 60))
+						QX.capLogged = QX.capLogged or log("INFO raid hourly cap reached, waiting", capWait) or true
+						task.wait(math.min(capWait, 30))
+						return
+					end
+					QX.capLogged = nil
 					if room ~= nil then log("INFO raid room is not ready, starting it", tostring(room.state)) end
 					raidBusy = true
 					setBit("raid", "Raid: starting")
@@ -1920,7 +1929,12 @@ local function dismissPopups()
 	for _, l in LP.PlayerGui:GetDescendants() do
 		-- "Pin <quest>? You can pin up to 3 quests" appears after a quest is accepted while 3 are pinned. Pins only choose what the on-screen tracker shows (quest
 		-- progress does not depend on them), so answer "Don't pin" and keep the player's own pins (owner, 2026-11-30).
-		if l:IsA("TextLabel") and l.Text:find("^Don.t pin") and isShown(l) then
+		-- The Updates window (patch notes) opens by itself after each update and covers the screen (seen 2026-12-04). CloseWindow is the game's own close; no window = no-op.
+		if l:IsA("TextLabel") and l.Text == "Updates" and l.AbsoluteSize.X > 150 and isShown(l) then
+			log("INFO updates window closed")
+			pcall(require(RS.Client.services.ClientUIService).CloseWindow, "Updates")
+			task.wait(0.5)
+		elseif l:IsA("TextLabel") and l.Text:find("^Don.t pin") and isShown(l) then
 			local b = l
 			while b and b ~= LP.PlayerGui and not b:IsA("GuiButton") do b = b.Parent end
 			if b and b ~= LP.PlayerGui then
@@ -2006,6 +2020,17 @@ end
 
 local bossWins, bossBlockedUntil, bossArrivedAt = 0, 0, os.clock()
 local bossLosses, questStartedBoss, bossRetryAt = 0, false, 0 -- Auto Quest fallback: two losses in a row stop its boss attempts for 10 min while it levels up
+-- Every boss fight is a new place and the hub reloads in it, so the counter has to live in a file (seen 2026-12-04: two Ant King defeats both logged "losses in a row 1").
+-- File: "<losses> <retry-at os.time()>".
+QX.lossFile = ("AnimeChampionsX/boss_losses_%d.txt"):format(LP.UserId)
+function QX.saveLosses(n, retryEpoch) pcall(writefile, QX.lossFile, ("%d %d"):format(n, retryEpoch or 0)) end
+do
+	local l, r = (isfile(QX.lossFile) and readfile(QX.lossFile) or ""):match("^(%d+) (%d+)$")
+	if l then
+		bossLosses = tonumber(l)
+		if tonumber(r) > os.time() then bossRetryAt = os.clock() + (tonumber(r) - os.time()) end
+	end
+end
 local questBossKill -- { qid, world, target } while Auto Quest repeats a world boss for a "kill <boss> N times" step
 -- The hub reloads in every new place, but the saved Auto Boss toggle comes back ON: without this "Auto Quest started the boss" was lost, the boss of an already cleared world
 -- kept running and its walk to the gate blocked the farm (GilbertXII 2026-12-02, "boss could not reach the gate" every 78 s). Written when Auto Quest starts the boss, cleared when it stops.
@@ -2028,6 +2053,7 @@ local function bossStep()
 		local o = bossOutcome
 		bossOutcome = nil
 		if o.kind == "victory" then bossWins += 1 bossLosses = 0 else bossLosses += 1 end
+		QX.saveLosses(bossLosses)
 		log("INFO boss result", o.kind, "wins", bossWins, "losses in a row", bossLosses)
 		setBit("raid", ("Boss: %d wins"):format(bossWins))
 		-- the chest spawns some seconds after the result and must be claimed BEFORE leaving (owner, 2026-11-30)
@@ -2036,12 +2062,13 @@ local function bossStep()
 			task.wait(2)
 			handled = claimChests(g)
 		until handled > 0 or os.clock() > chestDeadline
-		if handled == 0 then log("ERROR boss no chest appeared within 30 s") end
+		if handled == 0 and o.kind == "victory" then log("ERROR boss no chest appeared within 30 s") end -- a defeat has no chest
 		task.wait(3) -- rewards settle
 		reportRun("Boss", world:sub(1, 1):upper() .. world:sub(2) .. " boss", "Boss", o.kind == "victory")
 		if (questStartedBoss or questBossKill) and bossLosses >= 2 then -- Auto Quest cannot beat this boss yet: stop here, farm and level up, try again later
 			Toggles.AutoBoss:SetValue(false)
 			bossRetryAt, bossLosses = os.clock() + 600, 0
+			QX.saveLosses(0, os.time() + 600)
 			log("INFO quest: lost the boss twice, leveling up for 10 min before the next try")
 		end
 		g.N.MatchResults_SetVote:FireServer("lobby", 1) -- Return
