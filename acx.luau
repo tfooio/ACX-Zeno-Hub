@@ -1847,7 +1847,34 @@ task.spawn(function()
 					end
 					local startTier = raidTierNumber(g.openedTier and g.openedTier() or 1)
 					if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end -- remember which tier this run is
-					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", startTier)
+					-- A raid's daily wildcard can ban a class (Curse City "No Vanguards"); the server then refuses the ready press for ever (owner, 2026-12-04: hours stuck).
+					-- The room lists our refusal in memberBlockReasons (PartyRules.memberBlockReason). Try the chosen raid first, then the other raids; if all refuse, wait and retry later.
+					local function blockedHere()
+						local cur = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
+						local i = cur and table.find(cur.memberUserIds or {}, LP.UserId)
+						local why = i and cur.memberBlockReasons and cur.memberBlockReasons[i]
+						return type(why) == "string" and why ~= "" and why or nil
+					end
+					local want = RAID_ID[Options.RaidChoice.Value] or "marines"
+					local order = { want }
+					for _, id in RAID_ID do if id ~= want then order[#order + 1] = id end end
+					local blocked
+					for _, id in order do
+						Lobby.SetChosenChallenge(id, startTier)
+						task.wait(1.5)
+						blocked = blockedHere()
+						if not blocked then
+							if id ~= want then log("INFO raid", want, "refuses our team today, playing", id, "instead") end
+							break
+						end
+						log("ERROR raid blocked for our team", id, "tier", startTier, tostring(blocked))
+					end
+					if blocked then
+						pcall(Lobby.Leave)
+						setBit("raid", "Raid: team not allowed (" .. blocked .. ")")
+						task.wait(60) -- the daily rotation changes at 08:00 UTC; do not hammer the server meanwhile
+						return
+					end
 					task.wait(1.5)
 					Lobby.SetReady(true, 1) -- the second argument is the teleport-transition ticket (the recorded call sends 1)
 					-- 2026-12-04: the first ready press is sometimes not taken (log 21:28:16: room still "selecting" after the fixed 20 s wait, ~35 s lost), so check every 2 s and press again
