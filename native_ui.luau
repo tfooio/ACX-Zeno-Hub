@@ -36,6 +36,7 @@ return function(env)
 	local okPick, pick = pcall(function()
 		return {
 			Popup = require(RS.Client.ui.inventory.SelectionPopup.ChampionSelectionPopup),
+			Box = require(RS.Client.ui.inventory.ChampionBox), -- the unit card the popup grid uses
 			AutoScale = require(RS.Client.ui.generic.AutoScaleScreenGui),
 			CDS = require(RS.Client.services.ClientDataService),
 		}
@@ -528,12 +529,24 @@ return function(env)
 	-- Value is the champion uid (nil = none). cfg.Describe(uid) -> the button text. Type stays "Dropdown" so saving needs nothing new.
 	local pickerGui
 	local function championPickerWidget(box, idx, cfg)
-		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 320)
+		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, 150, 200)
 		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = false, Values = {}, Value = nil, Text = cfg.Text })
 		local isOpen = scope:Value(false)
 		local sel = scope:Value(nil)
 		local shown = scope:Value("Choose a Champion")
-		local function show() shown:set(tc((o.Value and cfg.Describe and cfg.Describe(o.Value)) or "Choose a Champion")) end
+		local pickBtn, unitCard, unitHit -- the button (nothing chosen yet) or the chosen unit's own card, with a click layer over it
+		local function show()
+			shown:set(tc((o.Value and cfg.Describe and cfg.Describe(o.Value)) or "Choose a Champion"))
+			if unitCard then unitCard:Destroy() unitCard = nil end
+			local data = o.Value and cfg.GetChampion and cfg.GetChampion(o.Value)
+			if data then
+				local okc, res = pcall(K.Pick.Box, scope, { Name = "Unit", show_tooltip = false, interactable = false, enable_interaction_scale = false,
+					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(120, 120), champion_data = data })
+				if okc then unitCard = res unitCard.Parent = card else log("ERROR native champion card", tostring(res)) end
+			end
+			if pickBtn then pickBtn.Visible = unitCard == nil end
+			if unitHit then unitHit.Visible = unitCard ~= nil end
+		end
 		function o:SetValue(v)
 			if type(v) ~= "string" then v = nil end
 			if v == self.Value then return end
@@ -564,11 +577,18 @@ return function(env)
 			Lib:OnUnload(function() pickerGui:Destroy() pickerGui = nil end)
 		end
 		popup.Parent = pickerGui
-		K.Button(scope, {
+		pickBtn = K.Button(scope, {
 			Name = "Pick", size_variant = "small", label_text = shown, label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
 			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 44),
 			on_activate = function() isOpen:set(true) end,
-		}).Parent = card
+		})
+		pickBtn.Parent = card
+		unitHit = Instance.new("TextButton") -- a click on the unit's card opens the popup, like the game's own "Select a Champion"
+		unitHit.Name = "UnitHit" unitHit.Text = "" unitHit.BackgroundTransparency = 1 unitHit.AnchorPoint = Vector2.new(1, 0.5) unitHit.Position = UDim2.new(1, -20, 0.5, 0)
+		unitHit.Size = UDim2.fromOffset(120, 120) unitHit.ZIndex = 20 unitHit.Visible = false
+		unitHit.Activated:Connect(function() isOpen:set(true) end)
+		unitHit.Parent = card
+		show()
 		function o:SetVisible(v) card.Visible = v end
 		return o
 	end

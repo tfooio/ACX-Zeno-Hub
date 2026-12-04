@@ -1066,7 +1066,12 @@ QX.card(tr, "trait", { "AutoTrait" }, { "Trait" }, function() return ("Trait rol
 tr:AddToggle("AutoTrait", { Text = "Auto Trait Reroll", Default = false, Tooltip = "Spends 1 trait token per roll until the slot has one of the wanted traits, then stops. Never rerolls away a wanted trait." })
 local traitUid, traitId = {}, {} -- dropdown label -> champion uid / trait id
 if tr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
-	tr:AddChampionPicker("TraitUnit", { Text = "Champion", Tooltip = "The champion to reroll.", Subtitle = "Select a champion to reroll", Describe = function(uid)
+	tr:AddChampionPicker("TraitUnit", { Text = "Champion", Tooltip = "The champion to reroll. Tap its card to change it.", Subtitle = "Select a champion to reroll",
+		GetChampion = function(uid) -- the game's unit card is drawn from this
+			local g = bind()
+			return g.Data and (g.Data:get("Champions") or {})[uid]
+		end,
+		Describe = function(uid)
 		local g = bind()
 		local c = g.Data and (g.Data:get("Champions") or {})[uid]
 		if not c then return nil end
