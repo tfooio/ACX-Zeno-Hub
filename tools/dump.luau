@@ -1,5 +1,5 @@
--- Decompiles every client-visible script to workspace/AnimeChampionsX/dump2/<FullName>.lua (+ _index.txt, _progress.txt). Runs in the background.
-local root = "AnimeChampionsX/dump2"
+-- Decompiles every client-visible script to workspace/AnimeChampionsX/dump_update1/<FullName>.lua (+ _index.txt, _progress.txt). Runs in the background.
+local root = "AnimeChampionsX/dump_update1"
 if not isfolder(root) then makefolder(root) end
 local list = {}
 for _, svc in { "ReplicatedStorage", "StarterPlayer", "StarterGui", "ReplicatedFirst" } do -- game code only (the map holds tens of thousands of tiny scripts)
