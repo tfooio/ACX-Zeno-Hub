@@ -1064,7 +1064,17 @@ do -- scoped: the file is at Luau's 200-local limit
 local tr = Tabs.Units:AddRightGroupbox("Trait Reroll", "shuffle")
 QX.card(tr, "trait", { "AutoTrait" }, { "Trait" }, function() return ("Trait rolls %d"):format(QX.stats.traitRolls or 0) end)
 tr:AddToggle("AutoTrait", { Text = "Auto Trait Reroll", Default = false, Tooltip = "Spends 1 trait token per roll until the slot has one of the wanted traits, then stops. Never rerolls away a wanted trait." })
-tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
+if tr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
+	tr:AddChampionPicker("TraitUnit", { Text = "Champion", Tooltip = "The champion to reroll.", Subtitle = "Select a champion to reroll", Describe = function(uid)
+		local g = bind()
+		local c = g.Data and (g.Data:get("Champions") or {})[uid]
+		if not c then return nil end
+		local ok, d = pcall(g.CD.get, c.id)
+		return ("%s%s"):format(ok and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
+	end })
+else
+	tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
+end
 tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
 -- Wanted traits: the game's Auto-Reroll popup layout when the native window is on (rarity sections, All ticks), a plain multi list on the Obsidian fallback.
 if tr.AddTraitGrid then tr:AddTraitGrid("TraitWant", { Text = "Wanted traits" })
@@ -1097,11 +1107,18 @@ local function refreshTraitLists()
 	local want = pendingRestore.TraitWant -- the saved picks, applied once the list holds them
 	local unitWant = pendingRestore.TraitUnit
 	local cur = Options.TraitUnit.Value
-	Options.TraitUnit:SetValues(labels)
-	local keepUnit = type(unitWant) == "string" and unitWant or (type(cur) == "string" and cur) or nil
 	if unitWant and #labels > 0 then pendingRestore.TraitUnit = nil end
-	if not (keepUnit and table.find(labels, keepUnit)) then keepUnit = labels[1] end -- never leave the box on the kit placeholder
-	if keepUnit then Options.TraitUnit:SetValue(keepUnit) end
+	if Options.TraitUnit.Redraw then -- native picker: the value is a uid
+		local units = g.Data:get("Champions") or {}
+		local pick = (type(unitWant) == "string" and units[unitWant] and unitWant) or (cur and units[cur] and cur) or traitUid[labels[1]]
+		if pick then Options.TraitUnit:SetValue(pick) end
+		Options.TraitUnit:Redraw()
+	else
+		Options.TraitUnit:SetValues(labels)
+		local keepUnit = type(unitWant) == "string" and unitWant or (type(cur) == "string" and cur) or nil
+		if not (keepUnit and table.find(labels, keepUnit)) then keepUnit = labels[1] end -- never leave the box on the kit placeholder
+		if keepUnit then Options.TraitUnit:SetValue(keepUnit) end
+	end
 	local keep = {}
 	for k in Options.TraitWant.Value do if table.find(flat, k) then keep[k] = true end end
 	if want and #flat > 0 then
@@ -1123,7 +1140,7 @@ local function traitStep()
 	local g = bind()
 	if not (g.N and g.Data and g.TD) then return false end
 	if not (g.Data:get("Repaired") or {}).trait_machine then traitStop("repair the Trait Machine first") return false end
-	local uid = traitUid[Options.TraitUnit.Value]
+	local uid = (traitUid[Options.TraitUnit.Value] or Options.TraitUnit.Value)
 	local c = uid and (g.Data:get("Champions") or {})[uid]
 	if not c then traitStop("pick a champion") return false end
 	local slot = Options.TraitSlot.Value == "Slot 2" and "2" or "1"
@@ -1168,7 +1185,7 @@ task.spawn(function()
 			if not ok then log("ERROR trait lists", err) end
 		end
 		local g = bind()
-		local uid = traitUid[Options.TraitUnit.Value]
+		local uid = (traitUid[Options.TraitUnit.Value] or Options.TraitUnit.Value)
 		local c = uid and g.Data and (g.Data:get("Champions") or {})[uid]
 		if c and g.TD then -- show what the slot holds now, like the game's own window
 			local t = c.traits and c.traits[Options.TraitSlot.Value == "Slot 2" and "2" or "1"]

@@ -32,8 +32,17 @@ return function(env)
 		}
 		return k
 	end)
+	-- optional: the game's own champion picker popup. Without it AddChampionPicker is simply absent and acx.luau keeps its plain dropdown.
+	local okPick, pick = pcall(function()
+		return {
+			Popup = require(RS.Client.ui.inventory.SelectionPopup.ChampionSelectionPopup),
+			AutoScale = require(RS.Client.ui.generic.AutoScaleScreenGui),
+			CDS = require(RS.Client.services.ClientDataService),
+		}
+	end)
 	if setthreadidentity then pcall(setthreadidentity, oldId) end
 	if not ok then return nil, "kit load failed: " .. tostring(K) end
+	if okPick then K.Pick = pick else log("INFO native champion picker unavailable", tostring(pick)) end
 	local Fusion = K.Fusion
 	local Children, Child, peek = Fusion.Children, Fusion.Child, Fusion.peek
 	local scope = Fusion.scoped(Fusion)
@@ -515,6 +524,55 @@ return function(env)
 		return o
 	end
 
+	-- Champion picker: a button that opens the game's own "Choose Champion" popup (ChampionSelectionPopup, the one the Trait Machine uses) over our window.
+	-- Value is the champion uid (nil = none). cfg.Describe(uid) -> the button text. Type stays "Dropdown" so saving needs nothing new.
+	local pickerGui
+	local function championPickerWidget(box, idx, cfg)
+		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 320)
+		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = false, Values = {}, Value = nil, Text = cfg.Text })
+		local isOpen = scope:Value(false)
+		local sel = scope:Value(nil)
+		local shown = scope:Value("Choose a Champion")
+		local function show() shown:set(tc((o.Value and cfg.Describe and cfg.Describe(o.Value)) or "Choose a Champion")) end
+		function o:SetValue(v)
+			if type(v) ~= "string" then v = nil end
+			if v == self.Value then return end
+			self.Value = v
+			sel:set(v)
+			show()
+			self:_fire()
+		end
+		function o:SetValues() end -- the popup lists the account's champions itself
+		function o:Redraw() show() end
+		local function choose(uid)
+			if type(uid) == "string" then o:SetValue(uid) end
+			isOpen:set(false)
+		end
+		local popup = K.Pick.Popup(scope, {
+			ZIndex = 100, title_text = "Choose Champion", subtitle_text = cfg.Subtitle or "Select a champion", is_open = isOpen,
+			accent = K.Accents.get("TraitReroll"),
+			resource_data = K.Pick.CDS.Fusion.Champions, tooltip_entries = K.Pick.CDS.Fusion.ChampionEntries,
+			highlighted_uids = scope:Computed(function(use) local u = use(sel) return u and { u } or {} end),
+			pinned_uid = sel,
+			actions = { { label = "Select", color = Color3.fromRGB(60, 190, 90), can_activate = function(uid) return uid ~= nil end, on_activate = choose } },
+			on_double_clicked = choose,
+			on_close = function() isOpen:set(false) end,
+		})
+		if not pickerGui then -- one scaled ScreenGui above the window holds every picker popup
+			pickerGui = K.Pick.AutoScale(scope, { Name = "ZenoPicker", DisplayOrder = 30, IgnoreGuiInset = true, [Children] = {} })
+			pickerGui.Parent = LP:WaitForChild("PlayerGui")
+			Lib:OnUnload(function() pickerGui:Destroy() pickerGui = nil end)
+		end
+		popup.Parent = pickerGui
+		K.Button(scope, {
+			Name = "Pick", size_variant = "small", label_text = shown, label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 44),
+			on_activate = function() isOpen:set(true) end,
+		}).Parent = card
+		function o:SetVisible(v) card.Visible = v end
+		return o
+	end
+
 	local function passthroughWidget(box, idx, cfg)
 		local f = Instance.new("Frame")
 		f.Name = tostring(idx) f.BackgroundTransparency = 1 f.LayoutOrder = nextOrder() f.Size = UDim2.new(1, 0, 0, cfg.Height or 100)
@@ -594,6 +652,7 @@ return function(env)
 		function box:AddUIPassthrough(idx, cfg) return passthroughWidget(self, idx, cfg) end
 		function box:AddRankList(idx, o) return rankWidget(self, idx, o) end
 		function box:AddTraitGrid(idx, cfg) return traitGridWidget(self, idx, cfg or {}) end
+		if K.Pick then function box:AddChampionPicker(idx, cfg) return championPickerWidget(self, idx, cfg or {}) end end
 		return box
 	end
 
