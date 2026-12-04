@@ -295,7 +295,7 @@ local Window = Library:CreateWindow({
 	Footer = "Anime Champions X | per-account config, autosaved",
 	ToggleKeybind = Enum.KeyCode.RightControl,
 	Center = true,
-	AutoShow = true,
+	AutoShow = false, -- starts hidden (owner 2026-12-03); the launcher button and the P key open it
 	Size = UDim2.fromOffset(820, 560),
 	CornerRadius = 12,
 	Font = Enum.Font.GothamMedium,
@@ -1424,11 +1424,11 @@ task.spawn(function()
 		end)
 	end
 	local outcome = g.N and g.N.MatchResults_OutcomeBanner
-	if outcome then outcome.OnClientEvent:Connect(function(kind) lastOutcome = tostring(kind) end) end
+	if outcome then outcome.OnClientEvent:Connect(function(kind) lastOutcome = tostring(kind) QX.outcomeAt = os.clock() end) end
 	local snap = g.N and g.N.MatchResults_Snapshot
 	if snap then snap.OnClientEvent:Connect(function(s)
 		resultsOver = type(s) == "table" and s.status ~= nil and s.status ~= "ongoing"
-		if resultsOver and not lastOutcome then lastOutcome = tostring(s.status) end
+		if resultsOver and not lastOutcome then lastOutcome = tostring(s.status) QX.outcomeAt = os.clock() end
 	end) end
 end)
 -- the executor's request() double-encodes non-ASCII bodies (found 2026-11-30: "·" arrived as "Â·"), so every such character is sent as a \uXXXX escape
@@ -1732,7 +1732,10 @@ task.spawn(function()
 				if game.PlaceId == RAID_PLACE then
 					FS.need()
 					local over = resultsOver -- the server's verdict; the on-screen Return button is only a fallback
-					if not over then
+					-- FIXED 2026-12-03: the fallback used to fire on any visible "Return" label, also in the middle of a raid (live: 20:54:58, 96 s in, no verdict). That marked the
+					-- raid handled (overSeen), so the REAL victory 2 minutes later was skipped: no chest, no key spent, and the game teleported us out 12 s later. The server's own
+					-- snapshot arrives ~4 s after the banner every time, so the label counts only after a victory/defeat banner has been up for 10 s without a snapshot.
+					if not over and (lastOutcome == "victory" or lastOutcome == "defeat") and QX.outcomeAt and os.clock() - QX.outcomeAt > 10 then
 						for _, d in LP.PlayerGui:GetDescendants() do
 							if d:IsA("TextLabel") and d.Text == "Return" and d.Visible then over = true break end
 						end
