@@ -307,6 +307,7 @@ local Tabs = {
 	Priority = Window:AddTab("Priority", "list-ordered"),
 	Raid = Window:AddTab("Raid", "castle"),
 	Summon = Window:AddTab("Summon", "sparkles"),
+	Teams = Window:AddTab("Teams", "users-round"),
 	Quests = Window:AddTab("Quests", "scroll"),
 	Units = Window:AddTab("Units", "users"),
 	Misc = Window:AddTab("Misc", "ellipsis"),
@@ -719,7 +720,9 @@ task.spawn(function() -- pity counts of the selected banner, from the game's own
 			for _, r in { "Legendary", "Mythic", "Secret" } do
 				if cfg.pityPulls and cfg.pityPulls[r] then parts[#parts + 1] = ("%s %d/%d"):format(r, mine[r] or 0, cfg.pityPulls[r]) end
 			end
-			return "Pity: " .. table.concat(parts, "  |  ")
+			local g = bind()
+			local maxP = g.Data and require(RS.Shared.BannerRules).maxPulls(cfg, require(RS.Shared.RepairRules).extraPulls(g.Data:get("Repaired"), g.Data:get("ExtraPulls")))
+			return (maxP and ("Max pulls per summon: %d\n"):format(maxP) or "") .. "Pity: " .. table.concat(parts, "  |  ")
 		end, debug.traceback)
 		if ok then QX.setLabel(QX.pityLabel, text) lastErr = nil
 		elseif lastErr ~= text then lastErr = text log("ERROR pity label", text) end
@@ -1848,7 +1851,8 @@ task.spawn(function()
 					local startTier = raidTierNumber(g.openedTier and g.openedTier() or 1)
 					if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end -- remember which tier this run is
 					-- A raid's daily wildcard can ban a class (Curse City "No Vanguards"); the server then refuses the ready press for ever (owner, 2026-12-04: hours stuck).
-					-- The room lists our refusal in memberBlockReasons (PartyRules.memberBlockReason). Try the chosen raid first, then the other raids; if all refuse, wait and retry later.
+					-- The room lists our refusal in memberBlockReasons (PartyRules.memberBlockReason). Auto Teams: the team set for this raid goes on first, and if the raid still bans
+					-- one of its classes, the "a class is banned" team is tried. Still refused: leave and wait (never another raid, owner 2026-12-04).
 					local function blockedHere()
 						local cur = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
 						local i = cur and table.find(cur.memberUserIds or {}, LP.UserId)
@@ -1856,23 +1860,18 @@ task.spawn(function()
 						return type(why) == "string" and why ~= "" and why or nil
 					end
 					local want = RAID_ID[Options.RaidChoice.Value] or "marines"
-					local order = { want }
-					for _, id in RAID_ID do if id ~= want then order[#order + 1] = id end end
-					local blocked
-					for _, id in order do
-						Lobby.SetChosenChallenge(id, startTier)
-						task.wait(1.5)
-						blocked = blockedHere()
-						if not blocked then
-							if id ~= want then log("INFO raid", want, "refuses our team today, playing", id, "instead") end
-							break
-						end
-						log("ERROR raid blocked for our team", id, "tier", startTier, tostring(blocked))
+					QX.applyTeam("raid:" .. want)
+					Lobby.SetChosenChallenge(want, startTier)
+					task.wait(1.5)
+					local blocked = blockedHere()
+					if blocked then
+						log("ERROR raid blocked for our team", want, "tier", startTier, tostring(blocked))
+						if QX.applyTeam("raid_ban") then task.wait(2.5) blocked = blockedHere() end
 					end
 					if blocked then
 						pcall(Lobby.Leave)
 						setBit("raid", "Raid: team not allowed (" .. blocked .. ")")
-						task.wait(60) -- the daily rotation changes at 08:00 UTC; do not hammer the server meanwhile
+						task.wait(60) -- the daily rotation changes every 2 days at 08:00 UTC; do not hammer the server meanwhile
 						return
 					end
 					task.wait(1.5)
@@ -2046,6 +2045,7 @@ local function bossStep()
 		if Toggles.AutoFeed.Value and os.clock() - bossArrivedAt < 25 then return end -- leave time for Auto Feed
 		local root = hrp()
 		if not root then return end
+		QX.applyTeam("boss:" .. world) -- Auto Teams: the team set for this boss (swaps only between fights)
 		raidBusy = true -- the farm must not drag us away while we walk to the gate
 		setBit("raid", "Boss: walking to the " .. world .. " gate")
 		local gate = bossGate(world)
@@ -3144,6 +3144,166 @@ task.spawn(function()
 			local ok, err = xpcall(QX.prioStep, debug.traceback)
 			if not ok then log("ERROR priority", err) task.wait(3) end
 		end
+		task.wait(4)
+	end
+end)
+end
+-- ===== TEAMS =====
+-- One team per situation (every farm map, every boss, every raid, a raid that bans a class); the hub equips it by itself when that situation starts.
+-- Facts (docs/game-rules.md): SetEquippedChampions(list of uids) is refused while the team is fighting and works after RetreatUnits + a few seconds, so teams are only
+-- swapped between fights (when a job starts, or the map changes), never mid-fight. ChampionRules.teamBlock is the game's own legality check.
+-- The saved team presets in the game's code (Config.TeamPresets) are dev fixtures, not a player feature, so they are not used.
+do
+local HS = game:GetService("HttpService")
+local teamsFile = ROOT .. "/teams_" .. LP.UserId .. ".json"
+local teams = {} -- scenario key -> { uid, ... }; kept in its own file because the pickers only show the scenario being edited
+do local okT, d = pcall(function() return HS:JSONDecode(readfile(teamsFile)) end) if okT and type(d) == "table" then teams = d end end
+local function saveTeams() local okS, e = pcall(writefile, teamsFile, HS:JSONEncode(teams)) if not okS then log("ERROR teams save", tostring(e)) end end
+
+local labels, keyOf, keyLabel = {}, {}, {}
+local function addKey(k, l) labels[#labels + 1] = l keyOf[l] = k keyLabel[k] = l end
+local worlds = { "alien", "pirate", "ninja", "city", "ant" }
+addKey("farm", "Farm: any map")
+for _, w in worlds do addKey("farm:" .. w, "Farm: " .. QX.WL[w]) end
+addKey("boss", "Boss: any")
+for _, w in worlds do addKey("boss:" .. w, "Boss: " .. QX.WL[w]) end
+addKey("raid", "Raid: any")
+for _, name in RAID_NAMES do addKey("raid:" .. RAID_ID[name], "Raid: " .. name) end
+addKey("raid_ban", "Raid: a class is banned")
+
+local function owned(uids)
+	local g = bind()
+	local champs = g.Data and g.Data:get("Champions") or {}
+	local out = {}
+	for _, uid in uids or {} do if champs[uid] then out[#out + 1] = uid end end
+	return out, champs, g
+end
+local function sameSet(a, b)
+	if #a ~= #b then return false end
+	local t = table.clone(a) table.sort(t)
+	local u = table.clone(b) table.sort(u)
+	return table.concat(t, ",") == table.concat(u, ",")
+end
+
+-- Equips the team for `key` (falls back to the "any" entry). Returns true when that team is on, false when it could not be, nil when there is nothing to do.
+QX.teamFail = {}
+function QX.applyTeam(key)
+	if not (Toggles.TeamsOn and Toggles.TeamsOn.Value) then return nil end
+	local want = teams[key] or teams[key:match("^(%a+):")]
+	if not want or #want == 0 then return nil end
+	local team, champs, g = owned(want)
+	if #team == 0 or not (g.N and g.N.SetEquippedChampions) then return nil end
+	local eq = g.Data:get("EquippedChampions") or {}
+	if sameSet(team, eq) then return true end
+	local sig = key .. ":" .. table.concat(team, ",")
+	if (QX.teamFail[sig] or 0) > os.clock() then return false end
+	if g.CR then
+		local why = g.CR.teamBlock(champs, team) -- the game's own team rules
+		if why then
+			QX.teamFail[sig] = os.clock() + 300
+			log("ERROR teams: the game does not allow the team for", key, tostring(why))
+			return false
+		end
+	end
+	FS.pause(60) -- the farm must not move us during this
+	g.N.RetreatUnits:FireServer()
+	local done = false
+	for _ = 1, 16 do
+		g.N.SetEquippedChampions:FireServer(team)
+		task.wait(1.5)
+		if sameSet(team, g.Data:get("EquippedChampions") or {}) then done = true break end
+	end
+	FS.pausedUntil = 0
+	if done then
+		log("INFO teams: equipped the team for", key, #team, "champions")
+		setBit("teams", "Team: " .. (keyLabel[key] or key))
+		return true
+	end
+	QX.teamFail[sig] = os.clock() + 120
+	log("ERROR teams: the team change for", key, "was refused for 24 s")
+	return false
+end
+
+-- which situation the hub is in right now (overworld only; raids set their own team before the room is made)
+local function scenario()
+	if game.PlaceId ~= OVERWORLD_PLACE or raidBusy then return nil end
+	if os.clock() < FS.pausedUntil then return nil end
+	if Toggles.AutoRaid.Value then return nil end
+	if Toggles.AutoBoss.Value then return "boss:" .. tostring(Options.BossWorld.Value) end
+	if Toggles.AutoFarm.Value or Toggles.SmartFarm.Value then
+		local w = LP:GetAttribute(require(game:GetService("ReplicatedStorage").Config.OverworldMode).CurrentWorldAttribute)
+		return w and ("farm:" .. w) or "farm"
+	end
+	return nil
+end
+
+local tm = Tabs.Teams:AddLeftGroupbox("Auto Teams", "users")
+tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false, Tooltip = "Equips the team you set for what the hub is doing (map, boss, raid). The game only accepts a team change between fights, so it swaps when a job starts or the map changes." })
+tm:AddDropdown("TeamScenario", { Text = "Situation", Values = labels, Default = 1, Searchable = true, Tooltip = "Pick a situation, then fill its slots below. An empty situation keeps whatever team is equipped. 'any' is used for every map or raid without its own team." })
+local TeamStatus = tm:AddLabel("Team: not changed yet", true)
+local slotMax = 5
+pcall(function() slotMax = require(game:GetService("ReplicatedStorage").Config.EquipSlotsConfig).MAX_SLOTS end)
+local loading = false
+local function collect()
+	local list = {}
+	for i = 1, slotMax do local v = Options["TeamSlot" .. i].Value if type(v) == "string" and v ~= "" then list[#list + 1] = v end end
+	return list
+end
+local function curKey() return keyOf[Options.TeamScenario.Value] or "farm" end
+if tm.AddChampionPicker then
+	for i = 1, slotMax do
+		tm:AddChampionPicker("TeamSlot" .. i, { Text = "Slot " .. i, Tooltip = "Tap the card to change this slot.", Subtitle = "Select a champion for this team",
+			GetChampion = function(uid) local g = bind() return g.Data and (g.Data:get("Champions") or {})[uid] end,
+			Describe = function(uid)
+				local g = bind()
+				local c = g.Data and (g.Data:get("Champions") or {})[uid]
+				if not c then return nil end
+				local okd, d = pcall(g.CD.get, c.id)
+				return ("%s%s"):format(okd and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
+			end })
+		Options["TeamSlot" .. i]:OnChanged(function()
+			if loading then return end
+			teams[curKey()] = collect()
+			saveTeams()
+		end)
+	end
+else
+	tm:AddLabel("Teams need the native window (champion cards).", true)
+end
+local function showTeam()
+	loading = true
+	local t = teams[curKey()] or {}
+	for i = 1, slotMax do
+		local o = Options["TeamSlot" .. i]
+		if o then pcall(o.SetValue, o, t[i]) end
+	end
+	loading = false
+end
+Options.TeamScenario:OnChanged(showTeam)
+tm:AddButton("Use my equipped team here", function()
+	local g = bind()
+	local eq = g.Data and g.Data:get("EquippedChampions") or {}
+	teams[curKey()] = table.clone(eq)
+	saveTeams()
+	showTeam()
+end)
+tm:AddButton("Clear this situation", function() teams[curKey()] = nil saveTeams() showTeam() end)
+showTeam()
+
+local lastKey
+task.spawn(function()
+	waitReady()
+	while alive do
+		local okW, errW = xpcall(function()
+			local key = Toggles.TeamsOn.Value and scenario()
+			if key and key ~= lastKey then
+				local res = QX.applyTeam(key)
+				if res ~= false then lastKey = key end -- a refused change is tried again only after its back-off
+			elseif not key then lastKey = lastKey end
+			local eq = (bind().Data and bind().Data:get("EquippedChampions")) or {}
+			QX.setLabel(TeamStatus, ("Team: %d equipped. Now: %s"):format(#eq, key and (keyLabel[key] or keyLabel[key:match("^(%a+):")] or key) or "nothing to switch for"))
+		end, debug.traceback)
+		if not okW then log("ERROR teams loop", errW) task.wait(5) end
 		task.wait(4)
 	end
 end)
