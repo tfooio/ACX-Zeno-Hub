@@ -351,6 +351,16 @@ return function(env)
 						local img = Instance.new("ImageLabel")
 						img.BackgroundTransparency = 1 img.Size = UDim2.fromOffset(78, 78) img.Position = UDim2.new(0.5, -39, 0, 8) img.ScaleType = Enum.ScaleType.Fit
 						img.Image = cfg.Icons[v] or "" img.Parent = tile
+						if cfg.Crossed and cfg.Crossed[v] then -- red "no entry" sign over the icon (ring + slash), like the game's own ineligible mark
+							local red = Color3.fromRGB(235, 64, 64)
+							local ring = Instance.new("Frame") ring.Name = "Banned" ring.BackgroundTransparency = 1 ring.AnchorPoint = Vector2.new(0.5, 0.5)
+							ring.Position = UDim2.new(0.5, 0, 0, 47) ring.Size = UDim2.fromOffset(70, 70) ring.ZIndex = 3
+							local rc = Instance.new("UICorner") rc.CornerRadius = UDim.new(1, 0) rc.Parent = ring
+							local rs = Instance.new("UIStroke") rs.Color = red rs.Thickness = 6 rs.Parent = ring
+							local bar = Instance.new("Frame") bar.BackgroundColor3 = red bar.BorderSizePixel = 0 bar.AnchorPoint = Vector2.new(0.5, 0.5)
+							bar.Position = UDim2.fromScale(0.5, 0.5) bar.Size = UDim2.new(0, 6, 1, 0) bar.Rotation = -45 bar.ZIndex = 3 bar.Parent = ring
+							ring.Parent = tile
+						end
 						KLabel(scope, { role = "body", size = 17, min_size = 11, text = tc((cfg.Labels and cfg.Labels[v]) or v), no_translate = true, Position = UDim2.new(0, 4, 0, 90), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
 						local hit = Instance.new("TextButton") hit.Text = "" hit.BackgroundTransparency = 1 hit.Size = UDim2.fromScale(1, 1) hit.ZIndex = 5 hit.Parent = tile
 						hit.Activated:Connect(function() o:SetValue(v) end)

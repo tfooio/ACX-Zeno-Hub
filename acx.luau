@@ -3247,8 +3247,9 @@ local tm = Tabs.Teams:AddLeftGroupbox("Auto Teams", "users")
 tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false, Tooltip = "Equips the team you set for what the hub is doing (map, boss, raid). The game only accepts a team change between fights, so it swaps when a job starts or the map changes." })
 local mapIcons = { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } -- tiles instead of a pop-up list: a list opened near the bottom ran past the window and could not be clicked (owner 2026-12-04)
 for _, w in worlds do mapIcons[QX.WL[w]] = QX.WI[w] end
+mapIcons["A class is banned"] = "rbxassetid://72385716590284" -- the game's Vanguard class icon (Theme.Asset.class_icon.Vanguard), crossed out by the tile
 tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1, Tooltip = "What the hub is doing. Pick a mode, then a map, then fill the slots." })
-tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
+tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Crossed = { ["A class is banned"] = true }, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
 pcall(function() slotMax = require(game:GetService("ReplicatedStorage").Config.EquipSlotsConfig).MAX_SLOTS end)
