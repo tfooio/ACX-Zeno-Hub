@@ -2118,13 +2118,74 @@ task.spawn(function()
 	waitReady()
 	while alive do
 		-- Also finish a boss/raid results screen when no raid feature is on but the hub is farming (a daily gave Auto Boss back, then one more fight ended with nobody to press Return: stuck 7 h, 2026-12-02)
-		local orphan = game.PlaceId == RAID_PLACE and bossOutcome ~= nil and not Toggles.AutoRaid.Value and (Toggles.SmartFarm.Value or Toggles.AutoFarm.Value or Toggles.AutoDailies.Value or Toggles.AutoQuest.Value)
+		local orphan = game.PlaceId == RAID_PLACE and bossOutcome ~= nil and os.clock() - bossOutcome.at > 8 and not QX.inTower and not Toggles.AutoRaid.Value and (Toggles.SmartFarm.Value or Toggles.AutoFarm.Value or Toggles.AutoDailies.Value or Toggles.AutoQuest.Value)
 		if Toggles.AutoBoss.Value or orphan then
 			bossHold = game.PlaceId == OVERWORLD_PLACE
 			raidBusy = bossHold
 			local ok, err = xpcall(bossStep, debug.traceback)
 			raidBusy = bossHold and Toggles.AutoBoss.Value
 			if not ok then log("ERROR boss", err) task.wait(3) end
+		end
+		task.wait(3)
+	end
+end)
+
+-- ===== AUTO TOWER (Infinite Tower) =====
+-- Verified live 2026-12-04 (Lobsterlegs55): Network.Tower_Start:InvokeServer("infinite") returns true and teleports into a RAID_PLACE run; the team fights by itself
+-- (Auto) until it is knocked out, floors pay as they are cleared. At the end Network.Tower_Result fires { rewards = {{kind,itemId,amount}}, newBest, runId }; the infinite
+-- tower pays first clears only (no claim step), so a run that is not a new best pays nothing and the next run waits 30 min. Return = MatchResults_SetVote("lobby", 1).
+-- UNVERIFIED: the Elemental Tower (pays on Tower_Claim(runId), 3 claims a day, tires the team).
+QX.tw = Tabs.Farm:AddLeftGroupbox("Auto Tower", "castle")
+QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best waits 30 minutes. Turns Auto Raid and Auto Boss off." })
+Toggles.AutoTower:OnChanged(function()
+	if Toggles.AutoTower.Value then
+		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+	end
+end)
+Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
+Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
+QX.towerFile = ("AnimeChampionsX/tower_next_%d.txt"):format(LP.UserId) -- os.time() before which no new run starts (every run is a new place, so memory is lost)
+task.spawn(function()
+	local g = bind()
+	local ev = g.N and g.N.Tower_Result
+	if not ev then log("ERROR tower: Tower_Result not found") return end
+	ev.OnClientEvent:Connect(function(p) QX.towerResult, QX.inTower = type(p) == "table" and p or { rewards = {} }, true end) -- inTower: the boss handler must not count a tower defeat as a boss loss
+end)
+task.spawn(function()
+	waitReady()
+	local lastWhy
+	while alive do
+		if Toggles.AutoTower.Value then
+			local ok, err = xpcall(function()
+				local g = bind()
+				if not (g.N and g.N.Tower_Start) then return end
+				if game.PlaceId == RAID_PLACE then
+					local r = QX.towerResult
+					if not r then return end
+					QX.towerResult = nil
+					local gems = 0
+					for _, it in r.rewards or {} do if it.itemId == "gems" then gems += it.amount end end
+					log("INFO tower result", "newBest", tostring(r.newBest), "gems", gems, "run", tostring(r.runId))
+					pcall(writefile, QX.towerFile, tostring(os.time() + (r.newBest and 60 or 1800)))
+					setBit("raid", ("Tower: finished, +%d gems%s"):format(gems, r.newBest and " (new best)" or ""))
+					task.wait(4) -- rewards settle before leaving
+					g.N.MatchResults_SetVote:FireServer("lobby", 1)
+				elseif game.PlaceId == OVERWORLD_PLACE and not raidBusy then
+					local nextAt = tonumber(isfile(QX.towerFile) and readfile(QX.towerFile) or "") or 0
+					if os.time() < nextAt then setBit("raid", ("Tower: next run in %d min"):format(math.ceil((nextAt - os.time()) / 60))) return end
+					local ok2, started, why = pcall(g.N.Tower_Start.InvokeServer, g.N.Tower_Start, "infinite")
+					log("INFO tower start", tostring(ok2), tostring(started), tostring(why))
+					if not (ok2 and started) then
+						pcall(writefile, QX.towerFile, tostring(os.time() + 600)) -- refused (locked, busy): do not hammer the remote
+						if why ~= lastWhy then lastWhy = why log("ERROR tower refused", tostring(why)) end
+					else
+						setBit("raid", "Tower: climbing")
+						task.wait(30)
+					end
+				end
+			end, debug.traceback)
+			if not ok then log("ERROR tower", err) task.wait(3) end
 		end
 		task.wait(3)
 	end
