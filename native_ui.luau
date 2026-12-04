@@ -300,7 +300,6 @@ return function(env)
 		local values = table.clone(cfg.Values or {})
 		local card, open = newRow(box._parent, cfg.Text, cfg.Tooltip, nil, 320)
 		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = multi, Values = values, Callback = cfg.Callback, Text = cfg.Text, Value = multi and {} or nil })
-		o.Row = card -- its ZIndex is 2 while the list is open (lets a caller disable what the list covers)
 		local function norm(d)
 			if multi then
 				local r = {}
@@ -335,13 +334,14 @@ return function(env)
 				paintSel()
 				self:_fire()
 			end
-			local tilesCard
+			local tilesCard, tilesOrder
 			function build()
 				holder:ClearAllChildren()
 				if iconMode then
 					if tilesCard then tilesCard:Destroy() end
 					sels = {}
-					tilesCard = K.Card(scope, { Name = "Choices", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+					tilesOrder = tilesOrder or nextOrder() -- kept on a rebuild (SetValues), so the tiles stay right under their title
+					tilesCard = K.Card(scope, { Name = "Choices", variant = "empty", LayoutOrder = tilesOrder, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
 					local g = Instance.new("UIGridLayout") g.CellSize = UDim2.fromOffset(124, 136) g.CellPadding = UDim2.fromOffset(10, 10) g.SortOrder = Enum.SortOrder.LayoutOrder g.Parent = tilesCard
 					local pd = Instance.new("UIPadding") pd.PaddingTop = UDim.new(0, 12) pd.PaddingBottom = UDim.new(0, 12) pd.PaddingLeft = UDim.new(0, 12) pd.Parent = tilesCard
 					for i, v in values do

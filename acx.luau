@@ -3245,8 +3245,10 @@ end
 
 local tm = Tabs.Teams:AddLeftGroupbox("Auto Teams", "users")
 tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false, Tooltip = "Equips the team you set for what the hub is doing (map, boss, raid). The game only accepts a team change between fights, so it swaps when a job starts or the map changes." })
+local mapIcons = { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } -- tiles instead of a pop-up list: a list opened near the bottom ran past the window and could not be clicked (owner 2026-12-04)
+for _, w in worlds do mapIcons[QX.WL[w]] = QX.WI[w] end
 tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1, Tooltip = "What the hub is doing. Pick a mode, then a map, then fill the slots." })
-tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
+tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
 pcall(function() slotMax = require(game:GetService("ReplicatedStorage").Config.EquipSlotsConfig).MAX_SLOTS end)
@@ -3258,7 +3260,7 @@ local function collect()
 end
 local function curKey() local m = Options.TeamMode.Value return m and mapKey[m] and mapKey[m][Options.TeamMap.Value] or (m and m:lower()) or "farm" end
 if tm.AddTeamRow then -- all slots side by side in one row; a champion another slot already holds cannot be picked again
-	local teamRow = tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
+	tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
 		Taken = function(idx)
 			local t = {}
 			for i = 1, slotMax do local n = "TeamSlot" .. i local v = n ~= idx and Options[n].Value if type(v) == "string" and v ~= "" then t[v] = true end end
@@ -3272,16 +3274,6 @@ if tm.AddTeamRow then -- all slots side by side in one row; a champion another s
 			local okd, d = pcall(g.CD.get, c.id)
 			return ("%s%s"):format(okd and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
 		end })
-	-- an open Mode/Map list overlaps the slot buttons below it and the last entry ("A class is banned") lost the click to them (owner 2026-12-04):
-	-- while a list is open the slot buttons are switched off
-	for _, name in { "TeamMode", "TeamMap" } do
-		local row = Options[name].Row
-		if row and teamRow then
-			row:GetPropertyChangedSignal("ZIndex"):Connect(function()
-				for _, d in teamRow:GetDescendants() do if d:IsA("GuiButton") then d.Interactable = row.ZIndex <= 1 end end
-			end)
-		end
-	end
 	for i = 1, slotMax do
 		Options["TeamSlot" .. i]:OnChanged(function()
 			if loading then return end
