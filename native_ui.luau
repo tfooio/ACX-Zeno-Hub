@@ -87,6 +87,14 @@ return function(env)
 	end
 	Lib.TitleCase = tc
 
+	-- text must never spill out of its box: wrapping labels wrap, fixed-size labels shrink (min_size) then end in "..."
+	local function KLabel(sc, cfg)
+		if cfg.TextWrapped == nil and cfg.TextTruncate == nil then
+			if cfg.auto_height then cfg.TextWrapped = true else cfg.TextTruncate = Enum.TextTruncate.AtEnd end
+		end
+		return K.Label(sc, cfg)
+	end
+
 	-- ===== row building blocks (sizes in the window's reference pixels; the shell scales them) =====
 	local ROW_H, ROW_H2 = 64, 88
 	local function newRow(parent, title, desc, rowH, rightW)
@@ -109,12 +117,12 @@ return function(env)
 				col.Name = "Text" col.BackgroundTransparency = 1 col.Position = UDim2.fromOffset(17, 8) col.Size = UDim2.new(1, -17 - rightW, 0, 0) col.AutomaticSize = Enum.AutomaticSize.Y
 				local l = Instance.new("UIListLayout") l.Padding = UDim.new(0, 2) l.SortOrder = Enum.SortOrder.LayoutOrder l.Parent = col
 				local pd = Instance.new("UIPadding") pd.PaddingBottom = UDim.new(0, 12) pd.Parent = col
-				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34) })
+				tl = KLabel(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 34) })
 				tl.Parent = col
-				K.Label(scope, { Name = "Description", role = "caption", size = 17, min_size = 11, text = desc, no_translate = true, LayoutOrder = 2, auto_height = true, Size = UDim2.new(1, 0, 0, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = col
+				KLabel(scope, { Name = "Description", role = "caption", size = 17, min_size = 11, text = desc, no_translate = true, LayoutOrder = 2, auto_height = true, Size = UDim2.new(1, 0, 0, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = col
 				col.Parent = card
 			else
-				tl = K.Label(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, Position = UDim2.new(0, 17, 0.5, -17), Size = UDim2.new(1, -17 - rightW, 0, 34) })
+				tl = KLabel(scope, { Name = "Title", role = "heading", size = 24, min_size = 16, text = tc(title), no_translate = true, Position = UDim2.new(0, 17, 0.5, -17), Size = UDim2.new(1, -17 - rightW, 0, 34) })
 				tl.Parent = card
 			end
 		end
@@ -214,7 +222,7 @@ return function(env)
 	local function labelWidget(box, text, wrap)
 		local lbl = scope:Value(text or "")
 		local card = K.Card(scope, { Name = "Info", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-		K.Label(scope, {
+		KLabel(scope, {
 			Name = "Text", role = "body", size = 20, text = lbl, no_translate = true, auto_height = true,
 			Position = UDim2.new(0, 17, 0, 10), Size = UDim2.new(1, -34, 0, 0), TextXAlignment = Enum.TextXAlignment.Left,
 		}).Parent = card
@@ -342,13 +350,13 @@ return function(env)
 						local img = Instance.new("ImageLabel")
 						img.BackgroundTransparency = 1 img.Size = UDim2.fromOffset(78, 78) img.Position = UDim2.new(0.5, -39, 0, 8) img.ScaleType = Enum.ScaleType.Fit
 						img.Image = cfg.Icons[v] or "" img.Parent = tile
-						K.Label(scope, { role = "body", size = 17, min_size = 11, text = tc((cfg.Labels and cfg.Labels[v]) or v), no_translate = true, Position = UDim2.new(0, 4, 0, 90), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+						KLabel(scope, { role = "body", size = 17, min_size = 11, text = tc((cfg.Labels and cfg.Labels[v]) or v), no_translate = true, Position = UDim2.new(0, 4, 0, 90), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
 						local hit = Instance.new("TextButton") hit.Text = "" hit.BackgroundTransparency = 1 hit.Size = UDim2.fromScale(1, 1) hit.ZIndex = 5 hit.Parent = tile
 						hit.Activated:Connect(function() o:SetValue(v) end)
 						tile.Parent = tilesCard
 					end
 					tilesCard.Parent = box._parent
-					K.Label(scope, { role = "heading", size = 22, text = shownName, no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 34), TextXAlignment = Enum.TextXAlignment.Right }).Parent = holder
+					KLabel(scope, { role = "heading", size = 22, text = shownName, no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 34), TextXAlignment = Enum.TextXAlignment.Right }).Parent = holder
 					paintSel()
 					return
 				end
@@ -382,7 +390,7 @@ return function(env)
 						r.Text = "" r.BackgroundTransparency = 1 r.Size = UDim2.new(1, -8, 0, 36) r.LayoutOrder = i
 						local ticked = scope:Value(o.Value[v] == true)
 						K.TickBox(scope, { Name = "Tick", ticked = ticked, size = 28, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 4, 0.5, 0) }).Parent = r
-						K.Label(scope, { Name = "Name", role = "body", size = 20, text = tc(v), no_translate = true, Position = UDim2.new(0, 44, 0, 0), Size = UDim2.new(1, -50, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
+						KLabel(scope, { Name = "Name", role = "body", size = 20, text = tc(v), no_translate = true, Position = UDim2.new(0, 44, 0, 0), Size = UDim2.new(1, -50, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
 						r.Activated:Connect(function()
 							local nv = table.clone(o.Value)
 							nv[v] = (not nv[v]) or nil
@@ -487,8 +495,8 @@ return function(env)
 				local sl = Instance.new("UIListLayout") sl.Padding = UDim.new(0, 6) sl.SortOrder = Enum.SortOrder.LayoutOrder sl.Parent = sec
 				local head = Instance.new("TextButton")
 				head.Name = "Head" head.Text = "" head.BackgroundTransparency = 1 head.LayoutOrder = 1 head.Size = UDim2.new(1, 0, 0, 40)
-				K.Label(scope, { Name = "Title", role = "heading", size = 26, min_size = 16, text = tc(grp.title), no_translate = true, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.6, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = head
-				K.Label(scope, { Name = "All", role = "caption", size = 20, min_size = 12, text = "All", no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -40, 0.5, 0), Size = UDim2.fromOffset(60, 30), TextXAlignment = Enum.TextXAlignment.Right }).Parent = head
+				KLabel(scope, { Name = "Title", role = "heading", size = 26, min_size = 16, text = tc(grp.title), no_translate = true, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.6, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = head
+				KLabel(scope, { Name = "All", role = "caption", size = 20, min_size = 12, text = "All", no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -40, 0.5, 0), Size = UDim2.fromOffset(60, 30), TextXAlignment = Enum.TextXAlignment.Right }).Parent = head
 				local allState = scope:Value(false)
 				local rec = { labels = labels, state = allState }
 				alls[gi] = rec
@@ -506,7 +514,7 @@ return function(env)
 						img.BackgroundTransparency = 1 img.Image = it.icon img.Size = UDim2.fromOffset(34, 34) img.AnchorPoint = Vector2.new(0, 0.5) img.Position = UDim2.new(0, 0, 0.5, 0) img.ScaleType = Enum.ScaleType.Fit
 						img.Parent = cell
 					end
-					K.Label(scope, { Name = "Name", role = "body", size = 20, min_size = 11, text = it.label, no_translate = true, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -78, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = cell
+					KLabel(scope, { Name = "Name", role = "body", size = 20, min_size = 11, text = it.label, no_translate = true, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -78, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = cell
 					local st = scope:Value(o.Value[it.label] == true)
 					ticks[it.label] = st
 					K.TickBox(scope, { Name = "Tick", ticked = st, size = 28, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -2, 0.5, 0) }).Parent = cell
@@ -607,10 +615,10 @@ return function(env)
 			local st = scope:Value(o.Value == v)
 			local nameV = scope:Value("")
 			local tile = K.Card(scope, { Name = "Tile", variant = "card", selected = st, LayoutOrder = i, Size = UDim2.new(0.5, -12, 0, 150) })
-			K.Label(scope, { role = "heading", size = 20, min_size = 12, text = v, no_translate = true, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 24), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+			KLabel(scope, { role = "heading", size = 20, min_size = 12, text = v, no_translate = true, Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 24), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
 			local img = Instance.new("ImageLabel")
 			img.BackgroundTransparency = 1 img.Size = UDim2.fromOffset(64, 64) img.Position = UDim2.new(0.5, -32, 0, 34) img.ScaleType = Enum.ScaleType.Fit img.Parent = tile
-			K.Label(scope, { role = "body", size = 18, min_size = 11, text = nameV, no_translate = true, Position = UDim2.new(0, 4, 0, 102), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
+			KLabel(scope, { role = "body", size = 18, min_size = 11, text = nameV, no_translate = true, Position = UDim2.new(0, 4, 0, 102), Size = UDim2.new(1, -8, 0, 40), TextXAlignment = Enum.TextXAlignment.Center }).Parent = tile
 			local hit = Instance.new("TextButton") hit.Text = "" hit.BackgroundTransparency = 1 hit.Size = UDim2.fromScale(1, 1) hit.ZIndex = 5 hit.Parent = tile
 			hit.Activated:Connect(function() o:SetValue(v) end)
 			tile.Parent = tilesCard
@@ -676,8 +684,8 @@ return function(env)
 			local card = K.Card(scope, { Name = "Rank", variant = "empty", LayoutOrder = i, Size = UDim2.new(1, 0, 0, 46) })
 			local num = scope:Value("")
 			local name = scope:Value("")
-			K.Label(scope, { role = "heading", size = 22, text = num, no_translate = true, Position = UDim2.fromOffset(14, 0), Size = UDim2.fromOffset(40, 46) }).Parent = card
-			K.Label(scope, { role = "body", size = 22, text = name, no_translate = true, Position = UDim2.fromOffset(64, 0), Size = UDim2.new(1, -200, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = card
+			KLabel(scope, { role = "heading", size = 22, text = num, no_translate = true, Position = UDim2.fromOffset(14, 0), Size = UDim2.fromOffset(40, 46) }).Parent = card
+			KLabel(scope, { role = "body", size = 22, text = name, no_translate = true, Position = UDim2.fromOffset(64, 0), Size = UDim2.new(1, -200, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = card
 			local r = { k = i, num = num, name = name }
 			for n, d in { { "^", -1, -118 }, { "v", 1, -58 } } do
 				K.Button(scope, {
@@ -790,7 +798,7 @@ return function(env)
 		local text = type(a) == "table" and (a.Description or a.Title or "") or (a or "")
 		safe("notify", function()
 			local card = K.Card(scope, { Name = "Toast", variant = "empty", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 90), Size = UDim2.fromOffset(520, 56) })
-			K.Label(scope, { role = "body", size = 20, text = tostring(text), no_translate = true, Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(12, 0), TextXAlignment = Enum.TextXAlignment.Center }).Parent = card
+			KLabel(scope, { role = "body", size = 20, text = tostring(text), no_translate = true, Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(12, 0), TextXAlignment = Enum.TextXAlignment.Center }).Parent = card
 			card.Parent = gui
 			task.delay(tonumber(type(a) == "table" and a.Time or b) or 4, function() card:Destroy() end)
 		end)

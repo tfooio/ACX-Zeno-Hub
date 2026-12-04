@@ -1850,7 +1850,14 @@ task.spawn(function()
 					Lobby.SetChosenChallenge(RAID_ID[Options.RaidChoice.Value] or "marines", startTier)
 					task.wait(1.5)
 					Lobby.SetReady(true, 1) -- the second argument is the teleport-transition ticket (the recorded call sends 1)
-					task.wait(20)
+					-- 2026-12-04: the first ready press is sometimes not taken (log 21:28:16: room still "selecting" after the fixed 20 s wait, ~35 s lost), so check every 2 s and press again
+					for _ = 1, 10 do
+						task.wait(2)
+						local cur = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
+						if cur == nil or table.find(cur.readyUserIds or {}, LP.UserId) then break end
+						log("INFO raid ready press not taken, pressing again", tostring(cur.state))
+						Lobby.SetReady(true, 1)
+					end
 				end
 			end, debug.traceback)
 			raidBusy = false
