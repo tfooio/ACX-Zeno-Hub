@@ -537,19 +537,21 @@ return function(env)
 	-- Value is the champion uid (nil = none). cfg.Describe(uid) -> the button text. Type stays "Dropdown" so saving needs nothing new.
 	local pickerGui
 	local function championPickerWidget(box, idx, cfg)
-		local card = newRow(box._parent, cfg.Text, cfg.Tooltip, 150, 200)
+		local card = cfg.Card or newRow(box._parent, cfg.Text, cfg.Tooltip, 150, 200) -- cfg.Card/Pos/UnitSize/BtnSize/Empty: one cell of a team row (several pickers side by side)
+		local pAnchor, pPos = cfg.Anchor or Vector2.new(1, 0.5), cfg.Pos or UDim2.new(1, -20, 0.5, 0)
+		local unitSize, btnSize, emptyText = cfg.UnitSize or 120, cfg.BtnSize or UDim2.fromOffset(300, 44), cfg.Empty or "Choose a Champion"
 		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = false, Values = {}, Value = nil, Text = cfg.Text })
 		local isOpen = scope:Value(false)
 		local sel = scope:Value(nil)
-		local shown = scope:Value("Choose a Champion")
+		local shown = scope:Value(emptyText)
 		local pickBtn, unitCard, unitHit -- the button (nothing chosen yet) or the chosen unit's own card, with a click layer over it
 		local function show()
-			shown:set(tc((o.Value and cfg.Describe and cfg.Describe(o.Value)) or "Choose a Champion"))
+			shown:set(tc((o.Value and cfg.Describe and cfg.Describe(o.Value)) or emptyText))
 			if unitCard then unitCard:Destroy() unitCard = nil end
 			local data = o.Value and cfg.GetChampion and cfg.GetChampion(o.Value)
 			if data then
 				local okc, res = pcall(K.Pick.Box, scope, { Name = "Unit", show_tooltip = false, interactable = false, enable_interaction_scale = false,
-					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(120, 120), champion_data = data })
+					AnchorPoint = pAnchor, Position = pPos, Size = UDim2.fromOffset(unitSize, unitSize), champion_data = data })
 				if okc then unitCard = res unitCard.Parent = card else log("ERROR native champion card", tostring(res)) end
 			end
 			if pickBtn then pickBtn.Visible = unitCard == nil end
@@ -565,8 +567,10 @@ return function(env)
 		end
 		function o:SetValues() end -- the popup lists the account's champions itself
 		function o:Redraw() show() end
+		local takenV = scope:Value({}) -- uids another slot already holds (cfg.Taken): shown highlighted and not selectable
+		local function openPopup() takenV:set(cfg.Taken and cfg.Taken(idx) or {}) isOpen:set(true) end
 		local function choose(uid)
-			if type(uid) == "string" then o:SetValue(uid) end
+			if type(uid) == "string" and not peek(takenV)[uid] then o:SetValue(uid) end
 			isOpen:set(false)
 		end
 		local popup = K.Pick.Popup(scope, {
@@ -574,8 +578,10 @@ return function(env)
 			accent = K.Accents.get("TraitReroll"),
 			resource_data = K.Pick.CDS.Fusion.Champions, tooltip_entries = K.Pick.CDS.Fusion.ChampionEntries,
 			highlighted_uids = scope:Computed(function(use) local u = use(sel) return u and { u } or {} end),
+			-- a champion another slot holds is dimmed with a reason and cannot be picked (the game's own can_select / ineligible_reasons)
+			can_select = function(use, uid) if use(takenV)[uid] then return false, "Already in this team" end return true, nil end,
 			pinned_uid = sel,
-			actions = { { label = "Select", color = Color3.fromRGB(60, 190, 90), can_activate = function(uid) return uid ~= nil end, on_activate = choose } },
+			actions = { { label = "Select", color = Color3.fromRGB(60, 190, 90), can_activate = function(uid) return uid ~= nil and not peek(takenV)[uid] end, on_activate = choose } },
 			on_double_clicked = choose,
 			on_close = function() isOpen:set(false) end,
 		})
@@ -587,14 +593,14 @@ return function(env)
 		popup.Parent = pickerGui
 		pickBtn = K.Button(scope, {
 			Name = "Pick", size_variant = "small", label_text = shown, label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
-			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(300, 44),
-			on_activate = function() isOpen:set(true) end,
+			AnchorPoint = pAnchor, Position = pPos, Size = btnSize,
+			on_activate = openPopup,
 		})
 		pickBtn.Parent = card
 		unitHit = Instance.new("TextButton") -- a click on the unit's card opens the popup, like the game's own "Select a Champion"
-		unitHit.Name = "UnitHit" unitHit.Text = "" unitHit.BackgroundTransparency = 1 unitHit.AnchorPoint = Vector2.new(1, 0.5) unitHit.Position = UDim2.new(1, -20, 0.5, 0)
-		unitHit.Size = UDim2.fromOffset(120, 120) unitHit.ZIndex = 20 unitHit.Visible = false
-		unitHit.Activated:Connect(function() isOpen:set(true) end)
+		unitHit.Name = "UnitHit" unitHit.Text = "" unitHit.BackgroundTransparency = 1 unitHit.AnchorPoint = pAnchor unitHit.Position = pPos
+		unitHit.Size = UDim2.fromOffset(unitSize, unitSize) unitHit.ZIndex = 20 unitHit.Visible = false
+		unitHit.Activated:Connect(openPopup)
 		unitHit.Parent = card
 		show()
 		function o:SetVisible(v) card.Visible = v end
@@ -730,6 +736,17 @@ return function(env)
 		function box:AddTraitGrid(idx, cfg) return traitGridWidget(self, idx, cfg or {}) end
 		function box:AddSlotPicker(idx, cfg) return slotPickerWidget(self, idx, cfg or {}) end
 		if K.Pick then function box:AddChampionPicker(idx, cfg) return championPickerWidget(self, idx, cfg or {}) end end
+		-- AddTeamRow(prefix, cfg): cfg.Slots pickers ("<prefix>1".."<prefix>N") in ONE row, side by side; cfg.Taken(idx) -> set of uids held by the other slots
+		if K.Pick then function box:AddTeamRow(prefix, cfg)
+			local n = cfg.Slots or 5
+			local card = newRow(self._parent, nil, nil, 150, 0)
+			for i = 1, n do
+				local c = table.clone(cfg)
+				c.Card, c.Anchor, c.Pos, c.UnitSize, c.BtnSize, c.Empty = card, Vector2.new(0.5, 0.5), UDim2.new((i - 0.5) / n, 0, 0.5, 0), 110, UDim2.new(1 / n, -14, 0, 110), "Empty"
+				c.Text = (cfg.Text or "Team") .. " " .. i
+				championPickerWidget(self, prefix .. i, c)
+			end
+		end end
 		return box
 	end
 

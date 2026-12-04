@@ -1857,6 +1857,11 @@ task.spawn(function()
 						local cur = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
 						local i = cur and table.find(cur.memberUserIds or {}, LP.UserId)
 						local why = i and cur.memberBlockReasons and cur.memberBlockReasons[i]
+						-- the reason is a table { template = "No {classes}", args = { classes = { text = "Vanguards" } } } (read live 2026-12-04), "" or nil when allowed
+						if type(why) == "table" then
+							local cls = why.args and why.args.classes
+							return ((why.template or "Not allowed"):gsub("{classes}", type(cls) == "table" and tostring(cls.text) or tostring(cls)))
+						end
 						return type(why) == "string" and why ~= "" and why or nil
 					end
 					local want = RAID_ID[Options.RaidChoice.Value] or "marines"
@@ -3250,17 +3255,22 @@ local function collect()
 	return list
 end
 local function curKey() return keyOf[Options.TeamScenario.Value] or "farm" end
-if tm.AddChampionPicker then
+if tm.AddTeamRow then -- all slots side by side in one row; a champion another slot already holds cannot be picked again
+	tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
+		Taken = function(idx)
+			local t = {}
+			for i = 1, slotMax do local n = "TeamSlot" .. i local v = n ~= idx and Options[n].Value if type(v) == "string" and v ~= "" then t[v] = true end end
+			return t
+		end,
+		GetChampion = function(uid) local g = bind() return g.Data and (g.Data:get("Champions") or {})[uid] end,
+		Describe = function(uid)
+			local g = bind()
+			local c = g.Data and (g.Data:get("Champions") or {})[uid]
+			if not c then return nil end
+			local okd, d = pcall(g.CD.get, c.id)
+			return ("%s%s"):format(okd and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
+		end })
 	for i = 1, slotMax do
-		tm:AddChampionPicker("TeamSlot" .. i, { Text = "Slot " .. i, Tooltip = "Tap the card to change this slot.", Subtitle = "Select a champion for this team",
-			GetChampion = function(uid) local g = bind() return g.Data and (g.Data:get("Champions") or {})[uid] end,
-			Describe = function(uid)
-				local g = bind()
-				local c = g.Data and (g.Data:get("Champions") or {})[uid]
-				if not c then return nil end
-				local okd, d = pcall(g.CD.get, c.id)
-				return ("%s%s"):format(okd and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
-			end })
 		Options["TeamSlot" .. i]:OnChanged(function()
 			if loading then return end
 			teams[curKey()] = collect()
