@@ -461,6 +461,8 @@ local function bind()
 	need("CR", function() return require(RS.Shared.ChampionRules) end)
 	need("CD", function() return require(RS.Shared.CharacterDefs) end)
 	need("TD", function() return require(RS.Shared.TraitDefs) end)
+	need("TAR", function() return require(RS.Shared.TraitAutoReroll) end) -- the game's own Auto-Reroll pick list (Legendary and up, grouped by rarity)
+	need("RC", function() return require(RS.Config.RarityConfig) end)
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -1064,14 +1066,15 @@ QX.card(tr, "trait", { "AutoTrait" }, { "Trait" }, function() return ("Trait rol
 tr:AddToggle("AutoTrait", { Text = "Auto Trait Reroll", Default = false, Tooltip = "Spends 1 trait token per roll until the slot has one of the wanted traits, then stops. Never rerolls away a wanted trait." })
 tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
 tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
-tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Stops on any of these. Nothing is rolled until you pick at least one." })
-tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 25, Min = 1, Max = 500, Rounding = 0, Tooltip = "Stops after this many rolls so a bad streak cannot drain your tokens." })
+-- Wanted traits: the game's Auto-Reroll popup layout when the native window is on (rarity sections, All ticks), a plain multi list on the Obsidian fallback.
+if tr.AddTraitGrid then tr:AddTraitGrid("TraitWant", { Text = "Wanted traits" })
+else tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Stops on any of these. Nothing is rolled until you pick at least one." }) end
+tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0, Tooltip = "Stops after this many rolls so a bad streak cannot drain your tokens. Each roll costs 1 trait token." })
 local traitCur = tr:AddLabel("", true)
 local traitUid, traitId = {}, {} -- dropdown label -> champion uid / trait id
-local TRAIT_RANK = { Rare = 1, Epic = 2, Legendary = 3, Mythic = 4, Secret = 5 }
 local function refreshTraitLists()
 	local g = bind()
-	if not (g.Data and g.TD) then return end
+	if not (g.Data and g.TD and g.TAR and g.RC) then return end
 	local labels = {}
 	for uid, c in g.Data:get("Champions") or {} do
 		local label = ("%s #%s"):format(c.id, uid:sub(-4))
@@ -1079,38 +1082,34 @@ local function refreshTraitLists()
 		labels[#labels + 1] = label
 	end
 	table.sort(labels)
-	local traits = {}
-	for _, id in g.TD.ids() do
-		local d = g.TD.get(id)
-		if not d.retired then
-			local label = ("%s (%s)"):format(d.displayName, d.rarity)
-			traitId[label] = id
-			traits[#traits + 1] = label
+	-- the game's own list: Legendary and up, a section per rarity, highest first ("Secret" is shown as Cosmic)
+	local groups, flat = {}, {}
+	for _, r in g.TAR.rarities() do
+		local items = {}
+		for _, id in g.TAR.idsOf(r) do
+			local d = g.TD.get(id)
+			traitId[d.displayName] = id
+			flat[#flat + 1] = d.displayName
+			items[#items + 1] = { label = d.displayName, icon = type(d.icon) == "string" and d.icon or nil }
 		end
+		table.insert(groups, 1, { title = g.RC.getDisplayName(r), items = items })
 	end
-	table.sort(traits, function(a, b)
-		local ra, rb = TRAIT_RANK[a:match("%((%a+)%)$")] or 0, TRAIT_RANK[b:match("%((%a+)%)$")] or 0
-		if ra ~= rb then return ra > rb end
-		return a < b
-	end)
-	for opt, values in { TraitUnit = labels, TraitWant = traits } do
-		local want = pendingRestore[opt] -- the saved picks, applied once the list holds them
-		local cur = Options[opt].Value
-		Options[opt]:SetValues(values)
-		if opt == "TraitUnit" then
-			local keep = type(want) == "string" and want or (type(cur) == "string" and cur) or nil
-			if want and #values > 0 then pendingRestore[opt] = nil end
-			if keep and table.find(values, keep) then Options[opt]:SetValue(keep) end
-		else
-			local keep = {}
-			for k in cur do if table.find(values, k) then keep[k] = true end end
-			if want and #values > 0 then
-				pendingRestore[opt] = nil
-				if type(want) == "table" then for k, b in want do if b and table.find(values, k) then keep[k] = true end end end
-			end
-			Options[opt]:SetValue(keep)
-		end
+	local want = pendingRestore.TraitWant -- the saved picks, applied once the list holds them
+	local unitWant = pendingRestore.TraitUnit
+	local cur = Options.TraitUnit.Value
+	Options.TraitUnit:SetValues(labels)
+	local keepUnit = type(unitWant) == "string" and unitWant or (type(cur) == "string" and cur) or nil
+	if unitWant and #labels > 0 then pendingRestore.TraitUnit = nil end
+	if not (keepUnit and table.find(labels, keepUnit)) then keepUnit = labels[1] end -- never leave the box on the kit placeholder
+	if keepUnit then Options.TraitUnit:SetValue(keepUnit) end
+	local keep = {}
+	for k in Options.TraitWant.Value do if table.find(flat, k) then keep[k] = true end end
+	if want and #flat > 0 then
+		pendingRestore.TraitWant = nil
+		if type(want) == "table" then for k, b in want do if b and table.find(flat, k) then keep[k] = true end end end
 	end
+	if Options.TraitWant.SetGroups then Options.TraitWant:SetGroups(groups) else Options.TraitWant:SetValues(flat) end
+	Options.TraitWant:SetValue(keep)
 end
 local traitRuns = 0 -- rolls in the current run (reset when the toggle is switched on)
 local function traitStop(text) -- the run is over: switch the toggle off and say why
@@ -1179,8 +1178,10 @@ task.spawn(function()
 		if Toggles.AutoTrait.Value then
 			local ok, err = xpcall(traitStep, debug.traceback)
 			if not ok then log("ERROR trait", err) traitStop("error, see the log") task.wait(3) end
+			task.wait() -- as fast as the server answers: the next roll goes out as soon as this one returns
+		else
+			task.wait(1.5)
 		end
-		task.wait(1.5)
 	end
 end)
 end

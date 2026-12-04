@@ -425,6 +425,96 @@ return function(env)
 		return o
 	end
 
+	-- Rarity-sectioned tick grid, same layout as the game's Auto-Reroll popup (rarity heading + "All" tick, then icon / name / tick cells).
+	-- cfg.Groups = { { title = "Cosmic", items = { { label = "Champion", icon = "rbxassetid://..." } } } }, highest first. Behaves as a Multi dropdown (Value = { [label] = true }),
+	-- so saving and acx.luau's option reads need nothing new. o:SetGroups(groups) rebuilds it when the list changes.
+	local function traitGridWidget(box, idx, cfg)
+		local o = register(Lib.Options, idx, { Type = "Dropdown", Multi = true, Values = {}, Value = {}, Callback = cfg.Callback, Text = cfg.Text })
+		local card = K.Card(scope, { Name = "TraitGrid", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+		local body = Instance.new("Frame")
+		body.Name = "Body" body.BackgroundTransparency = 1 body.Size = UDim2.new(1, 0, 0, 0) body.AutomaticSize = Enum.AutomaticSize.Y
+		local bl = Instance.new("UIListLayout") bl.Padding = UDim.new(0, 12) bl.SortOrder = Enum.SortOrder.LayoutOrder bl.Parent = body
+		local bp = Instance.new("UIPadding") bp.PaddingTop = UDim.new(0, 12) bp.PaddingBottom = UDim.new(0, 12) bp.PaddingLeft = UDim.new(0, 12) bp.PaddingRight = UDim.new(0, 12) bp.Parent = body
+		body.Parent = card
+		card.Parent = box._parent
+		local ticks, alls = {}, {} -- label -> tick state; group -> { labels, state }
+		local function paint()
+			for label, st in ticks do st:set(o.Value[label] == true) end
+			for _, g in alls do
+				local all = #g.labels > 0
+				for _, l in g.labels do if not o.Value[l] then all = false break end end
+				g.state:set(all)
+			end
+		end
+		local function norm(d)
+			local r = {}
+			if type(d) == "table" then
+				for k, v in d do
+					if type(k) == "number" then r[v] = true elseif v then r[k] = true end
+				end
+			end
+			return r
+		end
+		function o:SetValue(v)
+			self.Value = norm(v)
+			paint()
+			self:_fire()
+		end
+		local function flip(labels, on)
+			local nv = table.clone(o.Value)
+			for _, l in labels do nv[l] = on or nil end
+			o:SetValue(nv)
+		end
+		function o:SetGroups(groups)
+			for _, c in body:GetChildren() do if c:IsA("Frame") then c:Destroy() end end -- sections only: the layout and padding stay
+			ticks, alls = {}, {}
+			local flat, keep = {}, {}
+			for gi, grp in groups do
+				local labels = {}
+				for _, it in grp.items do labels[#labels + 1] = it.label flat[#flat + 1] = it.label if o.Value[it.label] then keep[it.label] = true end end
+				local sec = Instance.new("Frame")
+				sec.Name = "Section" sec.BackgroundTransparency = 1 sec.LayoutOrder = gi sec.Size = UDim2.new(1, 0, 0, 0) sec.AutomaticSize = Enum.AutomaticSize.Y
+				local sl = Instance.new("UIListLayout") sl.Padding = UDim.new(0, 6) sl.SortOrder = Enum.SortOrder.LayoutOrder sl.Parent = sec
+				local head = Instance.new("TextButton")
+				head.Name = "Head" head.Text = "" head.BackgroundTransparency = 1 head.LayoutOrder = 1 head.Size = UDim2.new(1, 0, 0, 40)
+				K.Label(scope, { Name = "Title", role = "heading", size = 26, min_size = 16, text = tc(grp.title), no_translate = true, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.6, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = head
+				K.Label(scope, { Name = "All", role = "caption", size = 20, min_size = 12, text = "All", no_translate = true, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -40, 0.5, 0), Size = UDim2.fromOffset(60, 30), TextXAlignment = Enum.TextXAlignment.Right }).Parent = head
+				local allState = scope:Value(false)
+				local rec = { labels = labels, state = allState }
+				alls[gi] = rec
+				K.TickBox(scope, { Name = "AllTick", ticked = allState, size = 28, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0) }).Parent = head
+				head.Activated:Connect(function() flip(labels, not peek(allState)) end)
+				head.Parent = sec
+				local grid = Instance.new("Frame")
+				grid.Name = "Cells" grid.BackgroundTransparency = 1 grid.LayoutOrder = 2 grid.Size = UDim2.new(1, 0, 0, 0) grid.AutomaticSize = Enum.AutomaticSize.Y
+				local gl = Instance.new("UIGridLayout") gl.CellSize = UDim2.new(1 / 3, -8, 0, 48) gl.CellPadding = UDim2.fromOffset(8, 6) gl.SortOrder = Enum.SortOrder.LayoutOrder gl.Parent = grid
+				for i, it in grp.items do
+					local cell = Instance.new("TextButton")
+					cell.Name = "Cell" cell.Text = "" cell.BackgroundTransparency = 1 cell.LayoutOrder = i
+					if it.icon then
+						local img = Instance.new("ImageLabel")
+						img.BackgroundTransparency = 1 img.Image = it.icon img.Size = UDim2.fromOffset(34, 34) img.AnchorPoint = Vector2.new(0, 0.5) img.Position = UDim2.new(0, 0, 0.5, 0) img.ScaleType = Enum.ScaleType.Fit
+						img.Parent = cell
+					end
+					K.Label(scope, { Name = "Name", role = "body", size = 20, min_size = 11, text = it.label, no_translate = true, Position = UDim2.fromOffset(40, 0), Size = UDim2.new(1, -78, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = cell
+					local st = scope:Value(o.Value[it.label] == true)
+					ticks[it.label] = st
+					K.TickBox(scope, { Name = "Tick", ticked = st, size = 28, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -2, 0.5, 0) }).Parent = cell
+					cell.Activated:Connect(function() flip({ it.label }, not o.Value[it.label]) end)
+					cell.Parent = grid
+				end
+				grid.Parent = sec
+				sec.Parent = body
+			end
+			self.Values = flat
+			self.Value = keep
+			paint()
+		end
+		if cfg.Groups then o:SetGroups(cfg.Groups) end
+		function o:SetVisible(v) card.Visible = v end
+		return o
+	end
+
 	local function passthroughWidget(box, idx, cfg)
 		local f = Instance.new("Frame")
 		f.Name = tostring(idx) f.BackgroundTransparency = 1 f.LayoutOrder = nextOrder() f.Size = UDim2.new(1, 0, 0, cfg.Height or 100)
@@ -503,6 +593,7 @@ return function(env)
 		function box:AddDivider() return {} end
 		function box:AddUIPassthrough(idx, cfg) return passthroughWidget(self, idx, cfg) end
 		function box:AddRankList(idx, o) return rankWidget(self, idx, o) end
+		function box:AddTraitGrid(idx, cfg) return traitGridWidget(self, idx, cfg or {}) end
 		return box
 	end
 
