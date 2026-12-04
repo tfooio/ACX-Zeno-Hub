@@ -460,6 +460,7 @@ local function bind()
 	need("ID", function() return require(RS.Shared.ItemDefs) end)
 	need("CR", function() return require(RS.Shared.ChampionRules) end)
 	need("CD", function() return require(RS.Shared.CharacterDefs) end)
+	need("TD", function() return require(RS.Shared.TraitDefs) end)
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -1052,6 +1053,137 @@ task.spawn(function()
 		task.wait(1)
 	end
 end)
+
+-- ===== TRAIT REROLL =====
+-- Rerolls one trait slot of one champion until it lands on a wanted trait. Same flow as the game's Trait Machine window (ClientTraitRerollService, dump 2026-12-03):
+-- Network.RerollChampionTrait:InvokeServer(uid, slot) -> { success, traitId, reason }, cost TraitDefs.REROLL_COST of TraitDefs.REROLL_CURRENCY (trait_tokens), slot "2" needs 2 stars,
+-- needs Repaired.trait_machine. The game only asks "Reroll?" for Mythic+ in its own UI; this loop never rerolls away a wanted trait. Spends tokens, so OFF by default and capped per run.
+do -- scoped: the file is at Luau's 200-local limit
+local tr = Tabs.Units:AddRightGroupbox("Trait Reroll", "shuffle")
+QX.card(tr, "trait", { "AutoTrait" }, { "Trait" }, function() return ("Trait rolls %d"):format(QX.stats.traitRolls or 0) end)
+tr:AddToggle("AutoTrait", { Text = "Auto Trait Reroll", Default = false, Tooltip = "Spends 1 trait token per roll until the slot has one of the wanted traits, then stops. Never rerolls away a wanted trait." })
+tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
+tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
+tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Stops on any of these. Nothing is rolled until you pick at least one." })
+tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 25, Min = 1, Max = 500, Rounding = 0, Tooltip = "Stops after this many rolls so a bad streak cannot drain your tokens." })
+local traitCur = tr:AddLabel("", true)
+local traitUid, traitId = {}, {} -- dropdown label -> champion uid / trait id
+local TRAIT_RANK = { Rare = 1, Epic = 2, Legendary = 3, Mythic = 4, Secret = 5 }
+local function refreshTraitLists()
+	local g = bind()
+	if not (g.Data and g.TD) then return end
+	local labels = {}
+	for uid, c in g.Data:get("Champions") or {} do
+		local label = ("%s #%s"):format(c.id, uid:sub(-4))
+		traitUid[label] = uid
+		labels[#labels + 1] = label
+	end
+	table.sort(labels)
+	local traits = {}
+	for _, id in g.TD.ids() do
+		local d = g.TD.get(id)
+		if not d.retired then
+			local label = ("%s (%s)"):format(d.displayName, d.rarity)
+			traitId[label] = id
+			traits[#traits + 1] = label
+		end
+	end
+	table.sort(traits, function(a, b)
+		local ra, rb = TRAIT_RANK[a:match("%((%a+)%)$")] or 0, TRAIT_RANK[b:match("%((%a+)%)$")] or 0
+		if ra ~= rb then return ra > rb end
+		return a < b
+	end)
+	for opt, values in { TraitUnit = labels, TraitWant = traits } do
+		local want = pendingRestore[opt] -- the saved picks, applied once the list holds them
+		local cur = Options[opt].Value
+		Options[opt]:SetValues(values)
+		if opt == "TraitUnit" then
+			local keep = type(want) == "string" and want or (type(cur) == "string" and cur) or nil
+			if want and #values > 0 then pendingRestore[opt] = nil end
+			if keep and table.find(values, keep) then Options[opt]:SetValue(keep) end
+		else
+			local keep = {}
+			for k in cur do if table.find(values, k) then keep[k] = true end end
+			if want and #values > 0 then
+				pendingRestore[opt] = nil
+				if type(want) == "table" then for k, b in want do if b and table.find(values, k) then keep[k] = true end end end
+			end
+			Options[opt]:SetValue(keep)
+		end
+	end
+end
+local traitRuns = 0 -- rolls in the current run (reset when the toggle is switched on)
+local function traitStop(text) -- the run is over: switch the toggle off and say why
+	Toggles.AutoTrait:SetValue(false)
+	setBit("claim", "Trait: " .. text)
+	log("INFO trait run ended", text)
+end
+-- traitStep(): one reroll, or a stop. Returns true when it rolled.
+local function traitStep()
+	if game.PlaceId ~= OVERWORLD_PLACE then return false end
+	local g = bind()
+	if not (g.N and g.Data and g.TD) then return false end
+	if not (g.Data:get("Repaired") or {}).trait_machine then traitStop("repair the Trait Machine first") return false end
+	local uid = traitUid[Options.TraitUnit.Value]
+	local c = uid and (g.Data:get("Champions") or {})[uid]
+	if not c then traitStop("pick a champion") return false end
+	local slot = Options.TraitSlot.Value == "Slot 2" and "2" or "1"
+	if not g.TD.isSlotUnlocked(c, slot) then traitStop("slot " .. slot .. " is locked, needs 2 stars") return false end
+	local wanted, reachable = {}, false
+	for label in Options.TraitWant.Value do
+		local id = traitId[label]
+		if id then wanted[id] = true reachable = reachable or g.TD.meetsRequirements(id, c) end
+	end
+	if not next(wanted) then traitStop("pick the traits you want") return false end
+	if not reachable then traitStop(c.id .. " cannot roll any wanted trait") return false end
+	local cur = c.traits and c.traits[slot]
+	if cur and wanted[cur] then traitStop("already has " .. g.TD.get(cur).displayName) return false end
+	if ((g.Data:get("Items") or {})[g.TD.REROLL_CURRENCY] or 0) < g.TD.REROLL_COST then traitStop("out of trait tokens") return false end
+	if traitRuns >= Options.TraitMax.Value then traitStop("hit the max rolls") return false end
+	local ok, res = pcall(g.N.RerollChampionTrait.InvokeServer, g.N.RerollChampionTrait, uid, slot)
+	if not (ok and type(res) == "table" and res.success and res.traitId) then
+		traitStop("the server refused")
+		log("ERROR trait reroll refused", c.id, slot, ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res))
+		return false
+	end
+	traitRuns += 1
+	QX.stats.traitRolls = (QX.stats.traitRolls or 0) + 1
+	local name = g.TD.get(res.traitId).displayName
+	log(("INFO trait roll %d %s #%s slot %s: %s -> %s"):format(traitRuns, c.id, uid:sub(-4), slot, tostring(cur), res.traitId))
+	setBit("claim", ("Trait: rolled %s (%d)"):format(name, traitRuns))
+	if wanted[res.traitId] then traitStop("got " .. name .. " after " .. traitRuns .. " rolls") end
+	return true
+end
+Toggles.AutoTrait:OnChanged(function() if Toggles.AutoTrait.Value then traitRuns = 0 end end)
+tr:AddButton("Refresh lists", function()
+	local ok, err = xpcall(refreshTraitLists, debug.traceback)
+	if not ok then log("ERROR trait lists", err) end
+end)
+task.spawn(function()
+	waitReady()
+	local lastList = 0
+	while alive do
+		if os.clock() - lastList > 20 then
+			lastList = os.clock()
+			local ok, err = xpcall(refreshTraitLists, debug.traceback)
+			if not ok then log("ERROR trait lists", err) end
+		end
+		local g = bind()
+		local uid = traitUid[Options.TraitUnit.Value]
+		local c = uid and g.Data and (g.Data:get("Champions") or {})[uid]
+		if c and g.TD then -- show what the slot holds now, like the game's own window
+			local t = c.traits and c.traits[Options.TraitSlot.Value == "Slot 2" and "2" or "1"]
+			local text = ("Now: %s | Tokens: %d"):format(t and g.TD.get(t).displayName or "none", (g.Data:get("Items") or {})[g.TD.REROLL_CURRENCY] or 0)
+			if traitCur.Text ~= text then traitCur:SetText(text) end
+		end
+		if Toggles.AutoTrait.Value then
+			local ok, err = xpcall(traitStep, debug.traceback)
+			if not ok then log("ERROR trait", err) traitStop("error, see the log") task.wait(3) end
+		end
+		task.wait(1.5)
+	end
+end)
+end
 
 -- ===== RAID CARDS =====
 -- Between raid stages the game offers 2-3 boon cards (RaidRun.getBoon). Priority slot 1 is preferred over slot 2, and so on; if none of
