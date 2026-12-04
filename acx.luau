@@ -1129,6 +1129,10 @@ local function refreshTraitLists()
 	Options.TraitWant:SetValue(keep)
 end
 local traitRuns = 0 -- rolls in the current run (reset when the toggle is switched on)
+-- The server rate-limits rolls: it answers "Slow down" after roughly 30-40 rolls at ~7 per second (seen live 2026-12-03). That is not a real refusal, so the run
+-- pauses, widens the gap between rolls and carries on; it only stops after TRAIT_SLOW_MAX slow-downs in a row with no roll between them.
+local TRAIT_SLOW_MAX = 8
+local traitGap, traitSlow = 0, 0 -- seconds between rolls, consecutive slow-downs
 local function traitStop(text) -- the run is over: switch the toggle off and say why
 	Toggles.AutoTrait:SetValue(false)
 	setBit("claim", "Trait: " .. text)
@@ -1158,10 +1162,20 @@ local function traitStep()
 	if traitRuns >= Options.TraitMax.Value then traitStop("hit the max rolls") return false end
 	local ok, res = pcall(g.N.RerollChampionTrait.InvokeServer, g.N.RerollChampionTrait, uid, slot)
 	if not (ok and type(res) == "table" and res.success and res.traitId) then
+		local why = ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res)
+		if why:lower():find("slow down", 1, true) and traitSlow < TRAIT_SLOW_MAX then
+			traitSlow += 1
+			traitGap = math.min(math.max(traitGap * 1.5, 0.2), 1.5)
+			log(("INFO trait slow down %d/%d after %d rolls, pausing, gap now %.2f s"):format(traitSlow, TRAIT_SLOW_MAX, traitRuns, traitGap))
+			setBit("claim", "Trait: slowing down")
+			task.wait(1.5)
+			return false
+		end
 		traitStop("the server refused")
-		log("ERROR trait reroll refused", c.id, slot, ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res))
+		log("ERROR trait reroll refused", c.id, slot, why)
 		return false
 	end
+	traitSlow = 0
 	traitRuns += 1
 	QX.stats.traitRolls = (QX.stats.traitRolls or 0) + 1
 	local name = g.TD.get(res.traitId).displayName
@@ -1170,7 +1184,7 @@ local function traitStep()
 	if wanted[res.traitId] then traitStop("got " .. name .. " after " .. traitRuns .. " rolls") end
 	return true
 end
-Toggles.AutoTrait:OnChanged(function() if Toggles.AutoTrait.Value then traitRuns = 0 end end)
+Toggles.AutoTrait:OnChanged(function() if Toggles.AutoTrait.Value then traitRuns, traitGap, traitSlow = 0, 0, 0 end end)
 tr:AddButton("Refresh lists", function()
 	local ok, err = xpcall(refreshTraitLists, debug.traceback)
 	if not ok then log("ERROR trait lists", err) end
@@ -1195,7 +1209,7 @@ task.spawn(function()
 		if Toggles.AutoTrait.Value then
 			local ok, err = xpcall(traitStep, debug.traceback)
 			if not ok then log("ERROR trait", err) traitStop("error, see the log") task.wait(3) end
-			task.wait() -- as fast as the server answers: the next roll goes out as soon as this one returns
+			task.wait(traitGap) -- 0 = as fast as the server answers; it only grows after a "Slow down"
 		else
 			task.wait(1.5)
 		end
