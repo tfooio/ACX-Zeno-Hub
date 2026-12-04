@@ -779,7 +779,7 @@ return function(env)
 			local root = Instance.new("Frame")
 			root.Name = "Body" root.BackgroundTransparency = 1 root.Size = UDim2.fromScale(1, 1)
 			local bar = K.TabBar(s, {
-				Name = "Sections", direction = "vertical", tab_width = 204, gap = 12, ZIndex = 3, tabs = tabsState, selected = selTab,
+				Name = "Sections", direction = "vertical", tab_width = 204, tab_height = 42, gap = 8, ZIndex = 3, tabs = tabsState, selected = selTab,
 				on_select = function(id) selTab:set(id) end, Position = UDim2.new(0, 0, 0, 14),
 			})
 			bar.Parent = root

@@ -3165,16 +3165,17 @@ local teams = {} -- scenario key -> { uid, ... }; kept in its own file because t
 do local okT, d = pcall(function() return HS:JSONDecode(readfile(teamsFile)) end) if okT and type(d) == "table" then teams = d end end
 local function saveTeams() local okS, e = pcall(writefile, teamsFile, HS:JSONEncode(teams)) if not okS then log("ERROR teams save", tostring(e)) end end
 
-local labels, keyOf, keyLabel = {}, {}, {}
-local function addKey(k, l) labels[#labels + 1] = l keyOf[l] = k keyLabel[k] = l end
+local keyLabel = {} -- key -> "Farm: Blue Planet" (status line)
+local modeMaps, mapKey = { Farm = {}, Boss = {}, Raid = {} }, { Farm = {}, Boss = {}, Raid = {} } -- two short dropdowns (mode, then map) instead of one long list
+local function addKey(k, mode, l) local list = modeMaps[mode] list[#list + 1] = l mapKey[mode][l] = k keyLabel[k] = mode .. ": " .. l end
 local worlds = { "alien", "pirate", "ninja", "city", "ant" }
-addKey("farm", "Farm: any map")
-for _, w in worlds do addKey("farm:" .. w, "Farm: " .. QX.WL[w]) end
-addKey("boss", "Boss: any")
-for _, w in worlds do addKey("boss:" .. w, "Boss: " .. QX.WL[w]) end
-addKey("raid", "Raid: any")
-for _, name in RAID_NAMES do addKey("raid:" .. RAID_ID[name], "Raid: " .. name) end
-addKey("raid_ban", "Raid: a class is banned")
+addKey("farm", "Farm", "Any map")
+for _, w in worlds do addKey("farm:" .. w, "Farm", QX.WL[w]) end
+addKey("boss", "Boss", "Any map")
+for _, w in worlds do addKey("boss:" .. w, "Boss", QX.WL[w]) end
+addKey("raid", "Raid", "Any raid")
+for _, name in RAID_NAMES do addKey("raid:" .. RAID_ID[name], "Raid", name) end
+addKey("raid_ban", "Raid", "A class is banned")
 
 local function owned(uids)
 	local g = bind()
@@ -3244,7 +3245,8 @@ end
 
 local tm = Tabs.Teams:AddLeftGroupbox("Auto Teams", "users")
 tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false, Tooltip = "Equips the team you set for what the hub is doing (map, boss, raid). The game only accepts a team change between fights, so it swaps when a job starts or the map changes." })
-tm:AddDropdown("TeamScenario", { Text = "Situation", Values = labels, Default = 1, Searchable = true, Tooltip = "Pick a situation, then fill its slots below. An empty situation keeps whatever team is equipped. 'any' is used for every map or raid without its own team." })
+tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1, Tooltip = "What the hub is doing. Pick a mode, then a map, then fill the slots." })
+tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
 pcall(function() slotMax = require(game:GetService("ReplicatedStorage").Config.EquipSlotsConfig).MAX_SLOTS end)
@@ -3254,7 +3256,7 @@ local function collect()
 	for i = 1, slotMax do local v = Options["TeamSlot" .. i].Value if type(v) == "string" and v ~= "" then list[#list + 1] = v end end
 	return list
 end
-local function curKey() return keyOf[Options.TeamScenario.Value] or "farm" end
+local function curKey() local m = Options.TeamMode.Value return m and mapKey[m] and mapKey[m][Options.TeamMap.Value] or (m and m:lower()) or "farm" end
 if tm.AddTeamRow then -- all slots side by side in one row; a champion another slot already holds cannot be picked again
 	tm:AddTeamRow("TeamSlot", { Slots = slotMax, Subtitle = "Select a champion for this team",
 		Taken = function(idx)
@@ -3289,7 +3291,13 @@ local function showTeam()
 	end
 	loading = false
 end
-Options.TeamScenario:OnChanged(showTeam)
+Options.TeamMode:OnChanged(function() -- the map list follows the mode
+	local list = modeMaps[Options.TeamMode.Value] or modeMaps.Farm
+	Options.TeamMap:SetValues(list)
+	Options.TeamMap:SetValue(list[1])
+	showTeam()
+end)
+Options.TeamMap:OnChanged(showTeam)
 tm:AddButton("Use my equipped team here", function()
 	local g = bind()
 	local eq = g.Data and g.Data:get("EquippedChampions") or {}
