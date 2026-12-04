@@ -779,10 +779,16 @@ return function(env)
 			local root = Instance.new("Frame")
 			root.Name = "Body" root.BackgroundTransparency = 1 root.Size = UDim2.fromScale(1, 1)
 			local bar = K.TabBar(s, {
-				Name = "Sections", direction = "vertical", tab_width = 204, tab_height = 42, gap = 8, ZIndex = 3, tabs = tabsState, selected = selTab,
-				on_select = function(id) selTab:set(id) end, Position = UDim2.new(0, 0, 0, 14),
+				Name = "Sections", direction = "vertical", tab_width = 204, gap = 12, ZIndex = 3, tabs = tabsState, selected = selTab,
+				on_select = function(id) selTab:set(id) end, Position = UDim2.new(0, 8, 0, 14),
 			})
-			bar.Parent = root
+			-- the tab list scrolls when there are more tabs than the window is tall
+			local sf = Instance.new("ScrollingFrame")
+			sf.Name = "TabScroll" sf.BackgroundTransparency = 1 sf.BorderSizePixel = 0 sf.Size = UDim2.new(0, 228, 1, 0)
+			sf.AutomaticCanvasSize = Enum.AutomaticSize.Y sf.CanvasSize = UDim2.new() sf.ScrollBarThickness = 4 sf.ScrollingDirection = Enum.ScrollingDirection.Y
+			sf.Parent = root
+			local pad = Instance.new("UIPadding") pad.PaddingBottom = UDim.new(0, 14) pad.Parent = sf
+			bar.Parent = sf
 			local area = Instance.new("Frame")
 			area.Name = "Area" area.BackgroundTransparency = 1 area.Position = UDim2.new(0, 232, 0, 0) area.Size = UDim2.new(1, -240, 1, 0) area.ClipsDescendants = true
 			area.Parent = root
