@@ -1603,9 +1603,11 @@ local RAID_PLACE = 79755351995296
 -- (or the player is on its LockFreeUserIds list). The small chest is always opened; the big chest only when OpenBigChest is on and a key is held.
 local function claimChests(g) -- returns how many chests were handled (opened, or deliberately left closed)
 	local handled = 0
+	QX.chestSeen = QX.chestSeen or {} -- chest ids are one per run (log 2026-12-04); a replay on the same server still has the old chest tagged
 	for _, c in game:GetService("CollectionService"):GetTagged("Chest") do
 		local id, keyItem = c:GetAttribute("ChestId"), c:GetAttribute("LockKeyItemId")
-		if id then handled += 1 end
+		if id and QX.chestSeen[id] then id = nil end
+		if id then handled += 1 QX.chestSeen[id] = true end
 		if id and type(keyItem) ~= "string" then
 			log("INFO chest opened (small)", id)
 			g.N.OpenChest:FireServer(id)
@@ -1800,11 +1802,12 @@ task.spawn(function()
 					-- raid over (won or lost) -> chest, count, leave. The run chest does not exist yet when the verdict arrives (live 2026-11-30: 0 chests at the banner,
 					-- spawned ~4 s later, and a vote sent before it skipped it), so claim the moment it appears, then leave at once.
 					local chestDeadline = os.clock() + 12
+					local lastNew = nil
 					repeat
-						if claimChests(g) > 0 then break end
+						if claimChests(g) > 0 then lastNew = os.clock() end
 						task.wait(0.1)
-					until os.clock() > chestDeadline
-					if os.clock() > chestDeadline then log("ERROR raid: no chest appeared within 12 s of the verdict") end
+					until os.clock() > chestDeadline or (lastNew and os.clock() - lastNew > 2.5) -- the small and the big chest spawn a moment apart: keep looking after the first
+					if not lastNew then log("ERROR raid: no chest appeared within 12 s of the verdict") end
 					raidsDone += 1
 					local stageText = ""
 					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
@@ -2081,6 +2084,7 @@ local function bossStep()
 			task.wait(2)
 			handled = claimChests(g)
 		until handled > 0 or os.clock() > chestDeadline
+		if handled > 0 then task.wait(2.5) claimChests(g) end -- a second chest (big) can spawn just after the first
 		if handled == 0 and o.kind == "victory" then log("ERROR boss no chest appeared within 30 s") end -- a defeat has no chest
 		task.wait(3) -- rewards settle
 		reportRun("Boss", world:sub(1, 1):upper() .. world:sub(2) .. " boss", "Boss", o.kind == "victory")
