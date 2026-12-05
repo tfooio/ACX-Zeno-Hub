@@ -3690,6 +3690,9 @@ local function perfInstance(d)
 			d:Destroy()
 			perfStats.removed += 1
 		end
+	elseif d:IsA("Animator") then -- cosmetic animations of everything but our own rig (the server owns combat)
+		for _, t in d:GetPlayingAnimationTracks() do t:Stop(0) end
+		d.AnimationPlayed:Connect(function(t) if Toggles.PerfMode.Value then t:Stop(0) end end)
 	elseif d:IsA("Model") and isCharacterModel(d) then
 		task.defer(blockify, d)
 	end
@@ -3718,15 +3721,38 @@ local function perfOn()
 		MS.Use2022Materials = false
 	end)
 	pcall(function() workspace.Terrain.WaterWaveSize, workspace.Terrain.WaterReflectance = 0, 0 end)
+	-- ability effects: the game's own "Own effects" / "Other players' effects" switches (Client.EffectPolicy), which drop every effect to its Minimal version
+	local okE, errE = pcall(function()
+		local EP = require(game:GetService("ReplicatedStorage").Client.EffectPolicy)
+		EP.setOwnEffects(false)
+		EP.setOtherPlayersEffects(false)
+		perfSaved.effects = true
+	end)
+	if not okE then log("ERROR perf effects", errE) end
 	perfConn = workspace.DescendantAdded:Connect(function(d) perfInstance(d) end)
 	-- our own rig: invisible (client only, collision and physics untouched) and no clothes/accessories to render; it respawns with every place load
 	local function hideMine(c)
 		for _, d in c:GetDescendants() do
-			if d:IsA("BasePart") then d.Transparency = 1 elseif d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("Decal") or d:IsA("ParticleEmitter") or d:IsA("Trail") then d:Destroy() end
+			if d:IsA("BasePart") then if d.Name ~= "PerfBlock" then d.Transparency = 1 end elseif d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("Decal") or d:IsA("ParticleEmitter") or d:IsA("Trail") then d:Destroy() end
 		end
 	end
 	local function watchMine(c)
 		pcall(hideMine, c)
+		pcall(function() -- a white block of the rig's size so we still see where we are (other units get coloured blocks)
+			local root = c:WaitForChild("HumanoidRootPart", 5)
+			if not root or c:FindFirstChild("PerfBlock") then return end
+			local cf, size = c:GetBoundingBox()
+			local b = Instance.new("Part")
+			b.Name, b.Size, b.Color, b.Material = "PerfBlock", size, Color3.new(1, 1, 1), Enum.Material.SmoothPlastic
+			b.CastShadow, b.CanCollide, b.CanQuery, b.CanTouch, b.Massless = false, false, false, false, true
+			b.CFrame = cf
+			local w = Instance.new("WeldConstraint")
+			w.Part0, w.Part1, w.Parent = root, b, b
+			b.Parent = c
+		end)
+		task.spawn(function() -- the game fades the rig back in after a spawn, so keep it hidden
+			while c.Parent and Toggles.PerfMode.Value and perfSaved do task.wait(1) pcall(hideMine, c) end
+		end)
 		perfSaved.mineConn = c.DescendantAdded:Connect(function()
 			if Toggles.PerfMode.Value then task.defer(function() pcall(hideMine, c) end) end
 		end)
@@ -3748,9 +3774,19 @@ end
 local function perfOff()
 	if perfConn then perfConn:Disconnect() perfConn = nil end
 	if perfSaved then
+		if perfSaved.effects then pcall(function()
+			local RSv = game:GetService("ReplicatedStorage")
+			local EP, D = require(RSv.Client.EffectPolicy), require(RSv.Config.SettingsConfig).defaults
+			EP.setOwnEffects(D.OwnEffects)
+			EP.setOtherPlayersEffects(D.OtherPlayersEffects)
+		end) end
 		if perfSaved.mineConn then perfSaved.mineConn:Disconnect() end
 		if perfSaved.charConn then perfSaved.charConn:Disconnect() end
-		pcall(function() for _, d in LP.Character:GetDescendants() do if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then d.Transparency = 0 end end end)
+		pcall(function()
+			local pb = LP.Character:FindFirstChild("PerfBlock")
+			if pb then pb:Destroy() end
+			for _, d in LP.Character:GetDescendants() do if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then d.Transparency = 0 end end
+		end)
 		pcall(function() settings().Rendering.QualityLevel = perfSaved.quality end)
 		pcall(function() Lighting.GlobalShadows = perfSaved.shadows end)
 		pcall(function()
@@ -3783,7 +3819,7 @@ Toggles.PerfMode:OnChanged(function()
 		if not ok then log("ERROR perf toggle", err) end
 	end)
 end)
-Library:OnUnload(function() if perfConn then perfConn:Disconnect() end pcall(RunService.Set3dRenderingEnabled, RunService, true) end)
+Library:OnUnload(function() if perfConn then perfConn:Disconnect() end if perfSaved and perfSaved.mineConn then perfSaved.mineConn:Disconnect() end if perfSaved and perfSaved.charConn then perfSaved.charConn:Disconnect() end pcall(RunService.Set3dRenderingEnabled, RunService, true) end)
 
 -- ===== Launcher: a HUD button that looks like the game's own side buttons and opens/closes this window =====
 -- The side buttons change per place (raid: Quests/Results/Forfeit; hub: many more), so the clone goes into HUD.Left.Buttons (a vertical list the game sizes itself),
