@@ -466,6 +466,7 @@ local function bind()
 	need("TD", function() return require(RS.Shared.TraitDefs) end)
 	need("TAR", function() return require(RS.Shared.TraitAutoReroll) end) -- the game's own Auto-Reroll pick list (Legendary and up, grouped by rarity)
 	need("RC", function() return require(RS.Config.RarityConfig) end)
+	need("SR", function() return require(RS.Shared.StatRolls) end) -- stat grades, reroll cost, summarize()
 	-- highest raid tier this account has opened (RaidMode.openedTier: stored HighestRaidTier, at least 1). Tiers open one at a time:
 	-- clearing the highest opened tier opens the next (RaidMode.tierOpenedBy), and the game has no other cap. Verified 2026-11-30 from the dump.
 	need("openedTier", function()
@@ -1242,6 +1243,156 @@ task.spawn(function()
 			local ok, err = xpcall(traitStep, debug.traceback)
 			if not ok then log("ERROR trait", err) traitStop("error, see the log") task.wait(3) end
 			task.wait(traitGap) -- 0 = as fast as the server answers; it only grows after a "Slow down"
+		else
+			task.wait(1.5)
+		end
+	end
+end)
+end
+
+-- ===== STAT REROLL =====
+-- Rerolls one champion's three stat grades (Strength / Spirit / Vitality) until all of them reach the wanted grade. Same flow as the game's Stat Reroll window (ClientStatRerollService, live read 2026-12-05):
+-- Network.RerollChampionStats:InvokeServer(uid, { lockedStatIds }) -> { success, statRolls, reason }. Cost StatRolls.getRerollCost(#locks) = 1 stat_reroll + 1 stat_lock per locked stat; the server allows 2 locks at most
+-- (parseLocks: one stat must stay open). Champion data = c.stat_rolls[statId] = { grade, roll }. Spends items, so OFF by default and capped per run.
+do -- scoped: the file is at Luau's 200-local limit
+local sr = Tabs.Units:AddRightGroupbox("Stat Reroll", "dices")
+QX.card(sr, "stat", { "AutoStat" }, { "Stat" }, function() return ("Stat rolls %d"):format(QX.stats.statRolls or 0) end)
+sr:AddToggle("AutoStat", { Text = "Auto Stat Reroll", Default = false, Tooltip = "Rerolls until every stat is at the wanted grade or better, then stops. Lock the stats you want to keep: an unlocked stat is rerolled even when it is good." })
+local statUid = {} -- dropdown label -> champion uid (Obsidian fallback only)
+if sr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
+	sr:AddChampionPicker("StatUnit", { Text = "Champion", Tooltip = "The champion to reroll. Tap its card to change it.", Subtitle = "Select a champion to reroll",
+		GetChampion = function(uid)
+			local g = bind()
+			return g.Data and (g.Data:get("Champions") or {})[uid]
+		end,
+		Describe = function(uid)
+			local g = bind()
+			local c = g.Data and (g.Data:get("Champions") or {})[uid]
+			if not c then return nil end
+			local ok, d = pcall(g.CD.get, c.id)
+			return ("%s%s"):format(ok and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
+		end })
+else
+	sr:AddDropdown("StatUnit", { Text = "Champion", Values = {}, Searchable = true })
+end
+sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Locked stats keep their grade. Lock up to 2. Stat Locks per roll: 1 lock = 1, 2 locks = 3." })
+sr:AddDropdown("StatGrade", { Text = "Wanted grade", Values = { "B", "A", "S", "SS", "SSS" }, Default = 3, Tooltip = "Stops when every stat is at this grade or better. SS and SSS need a 3-star champion." })
+sr:AddSlider("StatMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0 })
+local statCur = sr:AddLabel("", true)
+local function refreshStatUnit()
+	local g = bind()
+	if not g.Data then return end
+	local units = g.Data:get("Champions") or {}
+	local saved, cur = pendingRestore.StatUnit, Options.StatUnit.Value
+	if Options.StatUnit.Redraw then -- native picker: the value is a uid
+		local pick = (type(saved) == "string" and units[saved] and saved) or (cur and units[cur] and cur) or next(units)
+		if saved and next(units) then pendingRestore.StatUnit = nil end
+		if pick then Options.StatUnit:SetValue(pick) end
+		Options.StatUnit:Redraw()
+	else
+		local labels = {}
+		for uid, c in units do
+			local label = ("%s #%s"):format(c.id, uid:sub(-4))
+			statUid[label] = uid
+			labels[#labels + 1] = label
+		end
+		table.sort(labels)
+		if saved and #labels > 0 then pendingRestore.StatUnit = nil end
+		Options.StatUnit:SetValues(labels)
+		local keep = type(saved) == "string" and saved or (type(cur) == "string" and cur) or nil
+		if not (keep and table.find(labels, keep)) then keep = labels[1] end
+		if keep then Options.StatUnit:SetValue(keep) end
+	end
+end
+local statRuns, statGap, statSlow = 0, 0, 0 -- rolls this run, seconds between rolls, consecutive "Slow down"s (same rate limit handling as the trait roll)
+local STAT_SLOW_MAX = 8
+local function statStop(text)
+	Toggles.AutoStat:SetValue(false)
+	setBit("claim", "Stat: " .. text)
+	log("INFO stat run ended", text)
+end
+-- statStep(): one reroll, or a stop. Returns true when it rolled.
+local function statStep()
+	if game.PlaceId ~= OVERWORLD_PLACE then return false end
+	local g = bind()
+	if not (g.N and g.Data and g.SR) then return false end
+	local uid = statUid[Options.StatUnit.Value] or Options.StatUnit.Value
+	local c = uid and (g.Data:get("Champions") or {})[uid]
+	if not c then statStop("pick a champion") return false end
+	local idx = {} -- grade id -> rank (F lowest)
+	for i, gr in g.SR.grades() do idx[gr.id] = i end
+	local gradeId = Options.StatGrade.Value
+	local want = idx[gradeId]
+	if idx[g.SR.getMaxGrade(c.stars).id] < want then statStop(("%d stars cannot roll grade %s"):format(c.stars or 0, gradeId)) return false end
+	local locks = {}
+	for label, on in Options.StatLock.Value do if on then locks[#locks + 1] = label:lower() end end -- the stat ids are the lower-case names
+	table.sort(locks)
+	if #locks > 2 then statStop("lock 2 stats at most") return false end
+	local function allWanted(r) -- every stat at the wanted grade or better
+		for _, s in g.SR.stats() do
+			local v = r and r[s.id]
+			if not (v and idx[v.grade] >= want) then return false end
+		end
+		return true
+	end
+	local rolls = c.stat_rolls
+	if allWanted(rolls) then statStop("already all " .. gradeId .. " or better") return false end
+	for _, id in locks do
+		local v = rolls and rolls[id]
+		if not v then statStop("roll the champion once in the game first") return false end
+		if idx[v.grade] < want then statStop("a locked stat is below " .. gradeId) return false end -- it keeps its grade, so the run could never finish
+	end
+	local items = g.Data:get("Items") or {}
+	for item, n in g.SR.getRerollCost(#locks) do
+		if (items[item] or 0) < n then statStop("out of " .. g.ID.get(item).displayName .. "s") return false end
+	end
+	if statRuns >= Options.StatMax.Value then statStop("hit the max rolls") return false end
+	local ok, res = pcall(g.N.RerollChampionStats.InvokeServer, g.N.RerollChampionStats, uid, locks)
+	if not (ok and type(res) == "table" and res.success and res.statRolls) then
+		local why = ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res)
+		if why:lower():find("slow down", 1, true) and statSlow < STAT_SLOW_MAX then
+			statSlow += 1
+			statGap = math.min(math.max(statGap * 1.5, 0.2), 1.5)
+			log(("INFO stat slow down %d/%d after %d rolls, pausing, gap now %.2f s"):format(statSlow, STAT_SLOW_MAX, statRuns, statGap))
+			setBit("claim", "Stat: slowing down")
+			task.wait(1.5)
+			return false
+		end
+		statStop("the server refused")
+		log("ERROR stat reroll refused", c.id, table.concat(locks, ","), why)
+		return false
+	end
+	statSlow = 0
+	statRuns += 1
+	QX.stats.statRolls = (QX.stats.statRolls or 0) + 1
+	local summary = g.SR.summarize(res.statRolls)
+	log(("INFO stat roll %d %s #%s locks [%s]: %s"):format(statRuns, c.id, uid:sub(-4), table.concat(locks, ","), summary))
+	setBit("claim", ("Stat: rolled %s (%d)"):format(summary, statRuns))
+	if allWanted(res.statRolls) then statStop("got " .. summary .. " after " .. statRuns .. " rolls") end
+	return true
+end
+Toggles.AutoStat:OnChanged(function() if Toggles.AutoStat.Value then statRuns, statGap, statSlow = 0, 0, 0 end end)
+task.spawn(function()
+	waitReady()
+	local lastList = 0
+	while alive do
+		if os.clock() - lastList > 20 then
+			lastList = os.clock()
+			local ok, err = xpcall(refreshStatUnit, debug.traceback)
+			if not ok then log("ERROR stat lists", err) end
+		end
+		local g = bind()
+		local uid = statUid[Options.StatUnit.Value] or Options.StatUnit.Value
+		local c = uid and g.Data and (g.Data:get("Champions") or {})[uid]
+		if c and g.SR then
+			local items = g.Data:get("Items") or {}
+			local text = ("Stat Rerolls: %d | Stat Locks: %d\n%s"):format(items.stat_reroll or 0, items.stat_lock or 0, c.stat_rolls and g.SR.summarize(c.stat_rolls) or "no stats rolled yet")
+			if statCur.Text ~= text then statCur:SetText(text) end
+		end
+		if Toggles.AutoStat.Value then
+			local ok, err = xpcall(statStep, debug.traceback)
+			if not ok then log("ERROR stat", err) statStop("error, see the log") task.wait(3) end
+			task.wait(statGap)
 		else
 			task.wait(1.5)
 		end
