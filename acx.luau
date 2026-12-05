@@ -1956,26 +1956,30 @@ do
 local HS, TS, RSv = game:GetService("HttpService"), game:GetService("TeleportService"), game:GetService("ReplicatedStorage")
 local dir = ROOT .. "/party"
 if not isfolder(dir) then makefolder(dir) end
-local P = { mine = {}, hopAt = 0, arrived = os.clock() } -- arrived: when this copy of the hub loaded = when this account entered the place
+local P = { mine = {}, ids = {}, badAt = {}, cache = {}, list = {}, hopAt = 0, arrived = os.clock() } -- arrived: when this copy of the hub loaded = when this account entered the place
 QX.P = P
 
 local pv = Tabs.Party:AddLeftGroupbox("Party", "users") -- first, so the two accounts are the first thing in the tab
 local pf = Tabs.Party:AddLeftGroupbox("Party Farm", "users")
 QX.card(pf, "party", { "PartyFarm" }, { "Party" }, function() return ("Party runs %d"):format(QX.stats.partyRuns or 0) end)
 pf:AddToggle("PartyFarm", { Text = "Party Farm", Default = false, Tooltip = "Raids together with the partner account. The host makes the room and starts it, the member joins. Neither goes back to the overworld alone. Both accounts need this on, on the same PC." })
-pf:AddInput("PartyName", { Text = "Partner", Default = "", Placeholder = "Roblox username", Finished = true })
+pf:AddInput("PartyName", { Text = "Partner", Default = "", Placeholder = "Roblox username", Finished = true, Tooltip = "The other account's Roblox name. A party is up to 4 players: use the next two boxes for more. Every account lists all the others, all on the same PC." })
+pf:AddInput("PartyName2", { Text = "Partner 2", Default = "", Placeholder = "optional", Finished = true })
+pf:AddInput("PartyName3", { Text = "Partner 3", Default = "", Placeholder = "optional", Finished = true })
 local roleIcons -- tiles with the game's own icons (native window only)
 if NATIVE then pcall(function() local I = require(RSv.Config.ui.Icons) roleIcons = { Auto = I.Actions.Swap, Host = I.Raid.Key, Member = I.Inventory.Teams } end) end
-pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Icons = roleIcons, Tooltip = "Auto: the account with the lower UserId hosts. The raid and tier come from the host's Auto Raid settings." })
+pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Icons = roleIcons, Tooltip = "Auto: the account with the lowest UserId of the party hosts. The raid and tier come from the host's Auto Raid settings." })
 pf:AddLabel("The host's Auto Raid settings (Raid tab) pick the raid and tier.", true)
 
--- both accounts side by side: avatar, name, role and where they are right now
+-- everyone side by side: avatar, name, role and where they are right now (2 per row, up to 4)
 if pv.AddUIPassthrough then
 	local GREEN, ORANGE, BLUE, GREY = Color3.fromRGB(80, 200, 120), Color3.fromRGB(240, 170, 60), Color3.fromRGB(90, 160, 240), Color3.fromRGB(130, 134, 150)
 	local function mk(class, props, parent) local o = Instance.new(class) for k, v in props do o[k] = v end o.Parent = parent return o end
 	local root = mk("Frame", { Name = "PartyCards", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0) })
-	local function makeCard(slot)
-		local f = mk("Frame", { Name = slot, BackgroundColor3 = Color3.fromRGB(26, 28, 42), Size = UDim2.new(0.5, -6, 1, 0), Position = slot == "Me" and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 6, 0, 0) }, root)
+	local CARD_H = 184
+	local function makeCard(i) -- 1 = me, 2..4 = the partners
+		local col, row = (i - 1) % 2, (i - 1) // 2
+		local f = mk("Frame", { Name = "Card" .. i, BackgroundColor3 = Color3.fromRGB(26, 28, 42), Size = UDim2.new(0.5, -6, 0, CARD_H), Position = UDim2.new(col * 0.5, col * 6, 0, row * (CARD_H + 8)), Visible = i <= 2 }, root)
 		mk("UICorner", { CornerRadius = UDim.new(0, 12) }, f)
 		mk("UIStroke", { Color = Color3.fromRGB(70, 74, 100), Thickness = 1 }, f)
 		local img = mk("ImageLabel", { Name = "Avatar", BackgroundColor3 = Color3.fromRGB(40, 43, 62), Size = UDim2.fromOffset(84, 84), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12) }, f)
@@ -1984,10 +1988,19 @@ if pv.AddUIPassthrough then
 		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
 		mk("UIStroke", { Color = Color3.fromRGB(26, 28, 42), Thickness = 3 }, dot)
 		local function line(y, h, size, bold) return mk("TextLabel", { BackgroundTransparency = 1, Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = size, TextColor3 = Color3.new(1, 1, 1), TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.new(1, -12, 0, h), Position = UDim2.new(0, 6, 0, y), Text = "" }, f) end
-		return { img = img, dot = dot, name = line(104, 24, 20, true), role = line(130, 20, 15, true), status = line(152, 22, 16, false) }
+		return { frame = f, img = img, dot = dot, name = line(104, 24, 20, true), role = line(130, 20, 15, true), status = line(152, 22, 16, false) }
 	end
-	local cards = { me = makeCard("Me"), partner = makeCard("Partner") }
-	pv:AddUIPassthrough("PartyCards", { Instance = root, Height = 184 })
+	local cards = {}
+	for i = 1, 4 do cards[i] = makeCard(i) end
+	local pt = pv:AddUIPassthrough("PartyCards", { Instance = root, Height = CARD_H })
+	local shown = 2
+	local function layout(n) -- n cards on show; the box grows by one row for the 3rd and 4th
+		for i, c in cards do c.frame.Visible = i <= n end
+		if n ~= shown and pt and pt.Instance then
+			shown = n
+			pt.Instance.Size = UDim2.new(1, 0, 0, ((n + 1) // 2) * (CARD_H + 8) - 8)
+		end
+	end
 	local thumbs = {}
 	local function portrait(c, uid)
 		if not uid or c.uid == uid then return end
@@ -2007,20 +2020,22 @@ if pv.AddUIPassthrough then
 	end
 	local function where(place) return place == OVERWORLD_PLACE and "In the hub" or "In a run" end
 	local function refresh()
-		local want = tostring(Options.PartyName.Value or ""):gsub("%s", ""):lower()
-		if want ~= "" and want ~= P.name then P.setup() end -- one lookup per new name
-		local r = Options.PartyRole.Value
-		local partnerUid = want ~= "" and P.uid or nil
-		local meHost = r == "Host" or (r == "Auto" and partnerUid ~= nil and LP.UserId < partnerUid)
-		local roleMe, roleThem = r == "Auto" and not partnerUid and "" or (meHost and "HOST" or "MEMBER"), r == "Auto" and not partnerUid and "" or (meHost and "MEMBER" or "HOST")
-		paint(cards.me, LP.UserId, LP.DisplayName, roleMe, where(game.PlaceId), GREEN)
-		if want == "" then paint(cards.partner, nil, "No partner", "", "Type the name on the left", GREY) return end
-		if not partnerUid then paint(cards.partner, nil, want, "", "Name not found", ORANGE) return end
-		local d = P.read()
-		local name = d and d.name or want
-		if not P.alive(d) then paint(cards.partner, partnerUid, name, roleThem, "Not farming", GREY)
-		elseif P.sameServer() then paint(cards.partner, partnerUid, name, roleThem, "Here with you", GREEN)
-		else paint(cards.partner, partnerUid, name, roleThem, d.place == OVERWORLD_PLACE and "Other server" or "In a run", d.place == OVERWORLD_PLACE and ORANGE or BLUE) end
+		local names = P.names()
+		local ok = P.setup()
+		layout(1 + math.max(1, #names))
+		paint(cards[1], LP.UserId, LP.DisplayName, ok and (P.isHost and "HOST" or "MEMBER") or "", where(game.PlaceId), GREEN)
+		if #names == 0 then paint(cards[2], nil, "No partner", "", "Type the name on the left", GREY) return end
+		for i, n in names do
+			local c, uid = cards[i + 1], P.ids[n]
+			if not uid then paint(c, nil, n, "", "Name not found", ORANGE)
+			else
+				local d = P.read(uid)
+				local name, role = d and d.name or n, ok and (uid == P.hostUid and "HOST" or "MEMBER") or ""
+				if not P.alive(d) then paint(c, uid, name, role, "Not farming", GREY)
+				elseif P.here(uid) then paint(c, uid, name, role, "Here with you", GREEN)
+				else paint(c, uid, name, role, d.place == OVERWORLD_PLACE and "Other server" or "In a run", d.place == OVERWORLD_PLACE and ORANGE or BLUE) end
+			end
+		end
 	end
 	task.spawn(function()
 		task.wait(2) -- the P functions below are defined after this block
@@ -2052,38 +2067,84 @@ function P.write()
 	local ok, err = pcall(writefile, pfile(LP.UserId), HS:JSONEncode(m))
 	if not ok then log("ERROR party state write", tostring(err)) end
 end
-function P.read() -- the partner's file; the last good copy when a read fails (a half-written file fails once)
-	if not P.uid then return nil end
-	local ok, d = pcall(function() return HS:JSONDecode(readfile(pfile(P.uid))) end)
-	if ok and type(d) == "table" then P.cache = d end
-	return P.cache
+function P.read(uid) -- a partner's file; the last good copy when a read fails (a half-written file fails once)
+	if not uid then return nil end
+	local ok, d = pcall(function() return HS:JSONDecode(readfile(pfile(uid))) end)
+	if ok and type(d) == "table" then P.cache[uid] = d end
+	return P.cache[uid]
 end
 function P.alive(d) return d ~= nil and d.on == true and math.abs(os.time() - (d.t or 0)) < 30 end
-function P.sameServer() return P.uid ~= nil and Players:GetPlayerByUserId(P.uid) ~= nil end
--- the partner's UserId (from its state file, else Roblox) and which of us hosts
-function P.setup()
-	local name = tostring(Options.PartyName.Value or ""):gsub("%s", "")
-	if name == "" then return false, "set the partner name" end
-	if name:lower() ~= P.name then P.name, P.uid, P.cache = name:lower(), nil, nil end
-	if not P.uid then
-		local okl, files = pcall(listfiles, dir)
-		for _, f in okl and files or {} do
-			local okr, d = pcall(function() return HS:JSONDecode(readfile(f)) end)
-			if okr and type(d) == "table" and tostring(d.name):lower() == P.name and d.uid ~= LP.UserId then P.uid = d.uid break end
-		end
-		if not P.uid then
-			local oki, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
-			if oki then P.uid = id end
-		end
-		if not P.uid then return false, ("partner '%s' not found"):format(name) end
+function P.here(uid) return uid ~= nil and Players:GetPlayerByUserId(uid) ~= nil end
+function P.isPartner(uid) for _, p in P.list do if p.uid == uid then return true end end return false end
+function P.names() -- the typed partner names, lowercase, no blanks or repeats (a party is 4 players: up to 3 partners)
+	local out, seen = {}, {}
+	for _, k in { "PartyName", "PartyName2", "PartyName3" } do
+		local o = Options[k]
+		local n = o and (tostring(o.Value or ""):gsub("%s", "")):lower() or ""
+		if n ~= "" and not seen[n] then seen[n] = true out[#out + 1] = n end
 	end
-	if P.uid == LP.UserId then return false, "the partner is this account" end
+	return out
+end
+-- the partners' UserIds (from their state files, else Roblox) and which of us hosts. Every account lists all the others, so Auto (the lowest UserId hosts) picks the same host everywhere.
+function P.setup()
+	local names = P.names()
+	if #names == 0 then P.list = {} return false, "set the partner name" end
+	local list, bad = {}, nil
+	for _, n in names do
+		local uid = P.ids[n]
+		if not uid and os.clock() >= (P.badAt[n] or 0) then
+			local okl, files = pcall(listfiles, dir)
+			for _, f in okl and files or {} do
+				local okr, d = pcall(function() return HS:JSONDecode(readfile(f)) end)
+				if okr and type(d) == "table" and tostring(d.name):lower() == n and d.uid ~= LP.UserId then uid = d.uid break end
+			end
+			if not uid then
+				local oki, id = pcall(Players.GetUserIdFromNameAsync, Players, n)
+				if oki then uid = id end
+			end
+			if uid then P.ids[n] = uid else P.badAt[n] = os.clock() + 30 end
+		end
+		if not uid then bad = bad or ("partner '%s' not found"):format(n)
+		elseif uid == LP.UserId then bad = bad or "a partner is this account"
+		else list[#list + 1] = { uid = uid, name = n } end
+	end
+	P.list = list
+	if bad then return false, bad end
+	local lowest = true
+	for _, p in list do if p.uid < LP.UserId then lowest = false end end
 	local r = Options.PartyRole.Value
-	P.isHost = r == "Host" or (r == "Auto" and LP.UserId < P.uid)
+	P.isHost = r == "Host" or (r == "Auto" and lowest)
+	if P.isHost then P.hostUid = LP.UserId
+	else
+		local host, low
+		for _, p in list do
+			if not low or p.uid < low then low = p.uid end
+			local d = r == "Member" and P.read(p.uid) -- Member: the host is whoever says so; Auto: the lowest UserId
+			if d and d.host and P.alive(d) then host = host or p.uid end
+		end
+		P.hostUid = host or low
+	end
 	return true
 end
 function QX.partyHost() return P.setup() and P.isHost == true end
-function QX.partyOpened(opened) local d = P.read() return d and type(d.opened) == "number" and math.min(opened, d.opened) or opened end
+function P.watchList() -- who must be around: the host needs everyone, a member needs the host
+	if P.isHost then return P.list end
+	for _, p in P.list do if p.uid == P.hostUid then return { p } end end
+	return {}
+end
+function P.sameServer()
+	local w = P.watchList()
+	if #w == 0 then return false end
+	for _, p in w do if not P.here(p.uid) then return false end end
+	return true
+end
+function QX.partyOpened(opened) -- the tier is chosen for everyone: the lowest one open
+	for _, p in P.list do
+		local d = P.read(p.uid)
+		if d and type(d.opened) == "number" then opened = math.min(opened, d.opened) end
+	end
+	return opened
+end
 function P.snap(g) -- the numbers the partner needs from us
 	local m = P.mine
 	m.opened = g.openedTier and g.openedTier() or 1
@@ -2108,13 +2169,13 @@ do
 	if okN then
 		local c1 = N.Lobby_InviteReceived.OnClientEvent:Connect(function(_, lobbyId, info)
 			if not alive or not Toggles.PartyFarm.Value or type(info) ~= "table" or not P.setup() or P.isHost then return end
-			if info.inviterUserId == P.uid then
+			if info.inviterUserId == P.hostUid then
 				log("INFO party invite from the host, joining", tostring(lobbyId), tostring(info.baseId), "tier", tostring(info.tier))
 				N.Lobby_RespondToInvite:FireServer(lobbyId, true)
 			end
 		end)
 		local c2 = N.Lobby_InviteResponse.OnClientEvent:Connect(function(uid, reply)
-			if alive and uid == P.uid then log("INFO party invite answer", tostring(reply)) end
+			if alive and P.isPartner(uid) then log("INFO party invite answer", tostring(reply)) end
 		end)
 		local c3 = TS.TeleportInitFailed:Connect(function(plr, res, msg)
 			if plr == LP then
@@ -2179,10 +2240,18 @@ function P.hop(pst)
 	if not ok then m.hopFails = (m.hopFails or 0) + 1 log("ERROR party hop", tostring(err)) end
 end
 
-function P.hostStep(g, Lobby, room, pst)
+local function joinNames(ps) local t = {} for _, p in ps do local d = P.cache[p.uid] t[#t + 1] = d and d.name or p.name end return table.concat(t, ", ") end
+
+function P.hostStep(g, Lobby, room)
 	local Fusion = require(RSv.Packages.Fusion)
-	local name = who(pst)
-	local capWait = math.max(P.mine.capWait or 0, pst.capWait or 0) -- 15 wins per hour each; both must have room
+	local list = P.list
+	local capWait = P.mine.capWait or 0 -- 15 wins per hour each; everyone must have room
+	local opened = g.openedTier and g.openedTier() or 1 -- a tier everyone has open
+	for _, p in list do
+		local d = P.read(p.uid)
+		capWait = math.max(capWait, d and d.capWait or 0)
+		opened = math.min(opened, d and type(d.opened) == "number" and d.opened or 1)
+	end
 	if capWait > 0 then
 		setBit("raid", ("Party: 15 wins/hour cap reached, next one in %d:%02d"):format(capWait // 60, capWait % 60))
 		task.wait(math.min(capWait, 20))
@@ -2194,7 +2263,7 @@ function P.hostStep(g, Lobby, room, pst)
 		raidBusy = true
 		setBit("raid", "Party: making the room")
 		if not QX.raidPad() then return end
-		local startTier = raidTierNumber(math.min(g.openedTier and g.openedTier() or 1, type(pst.opened) == "number" and pst.opened or 1)) -- a tier both accounts have open
+		local startTier = raidTierNumber(opened)
 		if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end
 		local want = QX.raidWant()
 		QX.applyTeam("raid:" .. want) -- our team for this raid goes on before the room exists, like the solo start
@@ -2208,22 +2277,27 @@ function P.hostStep(g, Lobby, room, pst)
 		log("INFO party room made", want, "tier", startTier)
 		return
 	end
-	if P.roomId ~= room.id then P.roomId, P.invites, P.inviteAt, P.joined, P.readySince, P.waitSince, P.banTried = room.id, 0, 0, false, nil, nil, false end
+	if P.roomId ~= room.id then P.roomId, P.invites, P.inviteAt, P.seen, P.readySince, P.waitSince, P.banTried = room.id, 0, 0, {}, nil, nil, false end
 	if room.leaderUserId ~= LP.UserId then leave(Lobby, "not our room") return end
-	local i = table.find(room.memberUserIds, P.uid)
-	if not i then
-		if P.joined then leave(Lobby, name .. " left the room") return end -- one leaves, the other leaves too; a fresh room is made next
+	local missing = {}
+	for _, p in list do
+		if table.find(room.memberUserIds, p.uid) then P.seen[p.uid] = true
+		else
+			if P.seen[p.uid] then leave(Lobby, joinNames({ p }) .. " left the room") return end -- one leaves, the others leave too; a fresh room is made next
+			missing[#missing + 1] = p
+		end
+	end
+	if #missing > 0 then
 		if room.state ~= "selecting" then return end
 		if os.clock() - P.inviteAt > 8 then
-			if P.invites >= 12 then log("ERROR party:", name, "did not join after 12 invites") leave(Lobby, "no answer to the invites", 30) return end
+			if P.invites >= 12 then log("ERROR party:", joinNames(missing), "did not join after 12 invites") leave(Lobby, "no answer to the invites", 30) return end
 			P.inviteAt, P.invites = os.clock(), P.invites + 1
-			log("INFO party invite", name, "#", P.invites)
-			g.N.Lobby_InvitePlayer:FireServer(P.uid)
+			log("INFO party invite", joinNames(missing), "#", P.invites)
+			for _, p in missing do g.N.Lobby_InvitePlayer:FireServer(p.uid) end
 		end
-		setBit("raid", ("Party: waiting for %s to join (invite %d)"):format(name, P.invites))
+		setBit("raid", ("Party: waiting for %s to join (invite %d)"):format(joinNames(missing), P.invites))
 		return
 	end
-	P.joined = true
 	local mine = blockOf(room, LP.UserId)
 	if mine then
 		if not P.banTried then P.banTried = true QX.applyTeam("raid_ban") task.wait(2.5) return end
@@ -2231,11 +2305,15 @@ function P.hostStep(g, Lobby, room, pst)
 		leave(Lobby, "we are blocked: " .. mine, 60)
 		return
 	end
-	local theirs = blockOf(room, P.uid)
+	local theirs, blocked
+	for _, p in list do
+		local b = blockOf(room, p.uid)
+		if b then theirs, blocked = b, p break end
+	end
 	if theirs then
 		P.pBlockSince = P.pBlockSince or os.clock()
-		setBit("raid", ("Party: %s cannot play this yet (%s)"):format(name, theirs))
-		if os.clock() - P.pBlockSince > 45 then log("ERROR party:", name, "is blocked:", theirs) P.pBlockSince = nil leave(Lobby, "partner blocked", 60) end
+		setBit("raid", ("Party: %s cannot play this yet (%s)"):format(joinNames({ blocked }), theirs))
+		if os.clock() - P.pBlockSince > 45 then log("ERROR party:", joinNames({ blocked }), "is blocked:", theirs) P.pBlockSince = nil leave(Lobby, "partner blocked", 60) end
 		return
 	end
 	P.pBlockSince = nil
@@ -2246,14 +2324,18 @@ function P.hostStep(g, Lobby, room, pst)
 		return
 	end
 	P.readySince = nil
-	if not table.find(room.readyUserIds or {}, P.uid) then -- the host readies last
+	local notReady = {}
+	for _, p in list do
+		if not table.find(room.readyUserIds or {}, p.uid) then notReady[#notReady + 1] = p end
+	end
+	if #notReady > 0 then -- the host readies last
 		P.waitSince = P.waitSince or os.clock()
-		setBit("raid", ("Party: waiting for %s to ready up"):format(name))
-		if os.clock() - P.waitSince > 120 then P.waitSince = nil log("ERROR party:", name, "did not ready up in 2 min") leave(Lobby, "partner not ready", 20) end
+		setBit("raid", ("Party: waiting for %s to ready up"):format(joinNames(notReady)))
+		if os.clock() - P.waitSince > 120 then P.waitSince = nil log("ERROR party:", joinNames(notReady), "did not ready up in 2 min") leave(Lobby, "partner not ready", 20) end
 		return
 	end
 	P.waitSince = nil
-	log("INFO party: everyone is in and the partner is ready, starting")
+	log("INFO party: everyone is in and ready, starting")
 	Lobby.SetReady(true, 1)
 	for _ = 1, 10 do -- the first press is sometimes not taken (see the solo start)
 		task.wait(2)
@@ -2267,7 +2349,7 @@ function P.memberStep(g, Lobby, room, pst)
 	local name = who(pst)
 	if room == nil then P.roomId = nil setBit("raid", ("Party: waiting for %s's invite"):format(name)) return end
 	if P.roomId ~= room.id then P.roomId, P.teamFor, P.readyAt, P.banTried = room.id, nil, 0, false end
-	if room.leaderUserId ~= P.uid or not table.find(room.memberUserIds, P.uid) then leave(Lobby, "not the host's room") return end
+	if room.leaderUserId ~= P.hostUid or not table.find(room.memberUserIds, P.hostUid) then leave(Lobby, "not the host's room") return end
 	local base = room.gamemodeData and room.gamemodeData.baseId
 	if base and P.teamFor ~= room.id then
 		P.teamFor = room.id
@@ -2295,30 +2377,49 @@ function QX.partyStep(g, Lobby, room)
 	if not ok then setBit("raid", "Party: " .. why) return end
 	P.snap(g)
 	P.write()
-	local pst = P.read()
-	local name = who(pst)
-	if not P.alive(pst) then setBit("raid", ("Party: waiting for %s (Party Farm on, same PC)"):format(name)) return end
-	if pst.host == P.isHost then
-		setBit("raid", "Party: both accounts are set to " .. (P.isHost and "host" or "member"))
-		P.clashAt = P.clashAt or os.clock() -- the partner's file may be stale for a few seconds after a reload
+	local gone = {}
+	for _, p in P.watchList() do
+		if not P.alive(P.read(p.uid)) then gone[#gone + 1] = p end
+	end
+	if #gone > 0 then setBit("raid", ("Party: waiting for %s (Party Farm on, same PC)"):format(joinNames(gone))) return end
+	local hosts = P.isHost and 1 or 0
+	for _, p in P.list do
+		local d = P.read(p.uid)
+		if P.alive(d) and d.host then hosts += 1 end
+	end
+	if hosts ~= 1 then -- exactly one host; the partners' files may be stale for a few seconds after a reload
+		setBit("raid", ("Party: %d accounts are set to host, there must be exactly one"):format(hosts))
+		P.clashAt = P.clashAt or os.clock()
 		if os.clock() - P.clashAt > 20 and os.clock() - (P.clashLog or 0) > 60 then
 			P.clashLog = os.clock()
-			log("ERROR party: both accounts act as", P.isHost and "host" or "member", "- change one Role")
+			log("ERROR party:", hosts, "accounts act as host - change a Role")
 		end
 		return
 	end
 	P.clashAt = nil
+	local pst = P.read(P.hostUid) -- a member follows the host's file
 	if not P.sameServer() then
-		-- never alone: a room without the partner is dropped, then the servers are joined up
-		if room ~= nil then leave(Lobby, "partner is not in this server") return end
-		if pst.place == OVERWORLD_PLACE then P.hop(pst) else setBit("raid", ("Party: waiting for %s (in a run or loading)"):format(name)) end
+		-- never alone: a room without the partners is dropped, then the servers are joined up
+		if room ~= nil then leave(Lobby, "a partner is not in this server") return end
+		local tgt, away = pst, {}
+		if P.isHost then
+			tgt = nil
+			for _, p in P.list do
+				local d = P.read(p.uid)
+				if not P.here(p.uid) then
+					away[#away + 1] = p
+					if d.place == OVERWORLD_PLACE and (not tgt or d.swap) then tgt = d end
+				end
+			end
+		else away = { { uid = P.hostUid, name = who(pst) } } end
+		if tgt and tgt.place == OVERWORLD_PLACE then P.hop(tgt) else setBit("raid", ("Party: waiting for %s (in a run or loading)"):format(joinNames(away))) end
 		return
 	end
 	P.mine.hopFails, P.mine.swap, P.mine.meet = 0, nil, nil
-	if P.isHost then P.hostStep(g, Lobby, room, pst) else P.memberStep(g, Lobby, room, pst) end
+	if P.isHost then P.hostStep(g, Lobby, room) else P.memberStep(g, Lobby, room, pst) end
 end
 
--- inside a run: when the partner is gone (and the run is still going) we leave too. Grace: the partner may load a minute after us.
+-- inside a run: when a partner is gone (and the run is still going) we leave too. Grace: the partner may load a minute after us.
 function QX.partyRunWatch(g, ended)
 	if not P.setup() then return false end
 	if P.sameServer() then P.goneAt = nil return false end
@@ -2327,20 +2428,24 @@ function QX.partyRunWatch(g, ended)
 	if os.clock() - P.goneAt < 10 then return false end
 	if os.clock() - (P.leaveAt or 0) > 3 then
 		P.leaveAt = os.clock()
-		log("INFO party: the partner left the run, leaving too")
+		log("INFO party: a partner left the run, leaving too")
 		setBit("raid", "Party: partner left, leaving the run")
 		g.N.MatchResults_LeaveRun:FireServer(1) -- what the game's Forfeit button sends (ticket 1 like the votes)
 	end
 	return true
 end
 
--- after a run: the host decides retry/lobby (the solo rule plus: both accounts have wins left, the partner is still here), the member votes the same. nil = no vote yet.
+-- after a run: the host decides retry/lobby (the solo rule plus: everyone has wins left, everyone is still here), the members vote the same. nil = no vote yet.
 function QX.partyDecide(solo)
 	if not P.setup() then return "lobby" end
 	if not P.isHost then return nil end
 	local d = solo
-	local pst = P.read()
-	if d == "retry" and (not P.sameServer() or math.min(QX.raidLeft(), pst and type(pst.left) == "number" and pst.left or 0) <= 0) then d = "lobby" end
+	local left = QX.raidLeft()
+	for _, p in P.list do
+		local pst = P.read(p.uid)
+		left = math.min(left, pst and type(pst.left) == "number" and pst.left or 0)
+	end
+	if d == "retry" and (not P.sameServer() or left <= 0) then d = "lobby" end
 	P.mine.vote, P.mine.voteAt = d, os.time()
 	P.write()
 	log("INFO party decision", d)
@@ -2349,10 +2454,10 @@ end
 function QX.partyVoteNow(RV)
 	if not P.setup() then return nil end
 	if P.isHost then
-		if RV.vote == "retry" and not P.sameServer() then return QX.partyDecide("lobby") end -- the partner left after the vote: a retry would start alone
+		if RV.vote == "retry" and not P.sameServer() then return QX.partyDecide("lobby") end -- a partner left after the vote: a retry would start short
 		return nil
 	end
-	local pst = P.read()
+	local pst = P.read(P.hostUid)
 	if pst and pst.vote and (pst.voteAt or 0) >= (RV.at or 0) - 15 then return pst.vote end -- only a decision made for this result
 	if not P.sameServer() then return "lobby" end
 	return nil
