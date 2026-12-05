@@ -373,10 +373,31 @@ return function(env)
 				end
 				local opts = {}
 				for _, v in values do table.insert(opts, { value = v, label = tc(v), no_translate = true }) end
-				K.Dropdown(scope, {
+				local dd = K.Dropdown(scope, {
 					Name = "Choice", options = opts, value = state, on_change = function(v) o:SetValue(v) end, is_open_output = open,
 					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
-				}).Parent = holder
+				})
+				-- The game's list draws every option (44 px each) and runs off the window, so the lower rows of a long list (the raid tiers) cannot be reached.
+				-- Same look, but past 7 rows the option buttons move into a scrolling frame inside the list and the list stops at 7 rows tall.
+				if #opts > 7 then
+					local okS, errS = pcall(function()
+						local list = dd:FindFirstChild("List")
+						local pad = list:FindFirstChildOfClass("UIPadding")
+						local gap = pad and pad.PaddingTop.Offset or 4
+						local sf = Instance.new("ScrollingFrame")
+						sf.Name = "Scroll" sf.BackgroundTransparency = 1 sf.BorderSizePixel = 0 sf.Size = UDim2.fromScale(1, 1)
+						sf.ScrollBarThickness = 4 sf.AutomaticCanvasSize = Enum.AutomaticSize.Y sf.CanvasSize = UDim2.new() sf.ZIndex = 11
+						local layout = list:FindFirstChildOfClass("UIListLayout")
+						for _, c in list:GetChildren() do
+							if c:IsA("GuiObject") and c.LayoutOrder > 0 then c.Parent = sf end
+						end
+						layout.Parent = sf
+						list.Size = UDim2.new(1, 0, 0, 7 * 44 + gap * 2)
+						sf.Parent = list
+					end)
+					if not okS then warn("native_ui: scrolling dropdown list failed: " .. tostring(errS)) end
+				end
+				dd.Parent = holder
 			end
 		else
 			local summary = scope:Value("")

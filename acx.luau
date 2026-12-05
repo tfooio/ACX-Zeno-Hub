@@ -3595,6 +3595,7 @@ Toggles.PerfNo3D:OnChanged(function()
 	if not ok then log("ERROR 3d rendering", err) end
 end)
 
+QX.PERF_SETTINGS = { Graphics = "Low", OwnEffects = false, OtherPlayersEffects = false, ScreenEffects = "Off", SimpleDamageNumbers = true, CameraShake = false }
 local DROP = { Decal = true, Texture = true, SurfaceAppearance = true, ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
 	Highlight = true, PointLight = true, SpotLight = true, SurfaceLight = true, ForceField = true, Explosion = true }
 local perfStats = { parts = 0, blocks = 0, removed = 0, errors = 0 }
@@ -3721,11 +3722,10 @@ local function perfOn()
 		MS.Use2022Materials = false
 	end)
 	pcall(function() workspace.Terrain.WaterWaveSize, workspace.Terrain.WaterReflectance = 0, 0 end)
-	-- ability effects: the game's own "Own effects" / "Other players' effects" switches (Client.EffectPolicy), which drop every effect to its Minimal version
+	-- the game's own Settings > Effects section, applied with ClientSettingsService.Preview: on this screen only, nothing is saved to the account
 	local okE, errE = pcall(function()
-		local EP = require(game:GetService("ReplicatedStorage").Client.EffectPolicy)
-		EP.setOwnEffects(false)
-		EP.setOtherPlayersEffects(false)
+		local CSS = require(game:GetService("ReplicatedStorage").Client.services.ClientSettingsService)
+		for id, v in QX.PERF_SETTINGS do CSS.Preview(id, v) end
 		perfSaved.effects = true
 	end)
 	if not okE then log("ERROR perf effects", errE) end
@@ -3774,11 +3774,11 @@ end
 local function perfOff()
 	if perfConn then perfConn:Disconnect() perfConn = nil end
 	if perfSaved then
-		if perfSaved.effects then pcall(function()
+		if perfSaved.effects then pcall(function() -- back to the values saved on the account
 			local RSv = game:GetService("ReplicatedStorage")
-			local EP, D = require(RSv.Client.EffectPolicy), require(RSv.Config.SettingsConfig).defaults
-			EP.setOwnEffects(D.OwnEffects)
-			EP.setOtherPlayersEffects(D.OtherPlayersEffects)
+			local CSS = require(RSv.Client.services.ClientSettingsService)
+			local saved = require(RSv.Packages.Fusion).peek(require(RSv.Client.services.ClientDataService).Fusion.Settings) or require(RSv.Config.SettingsConfig).defaults
+			for id in QX.PERF_SETTINGS do if saved[id] ~= nil then CSS.Preview(id, saved[id]) end end
 		end) end
 		if perfSaved.mineConn then perfSaved.mineConn:Disconnect() end
 		if perfSaved.charConn then perfSaved.charConn:Disconnect() end
