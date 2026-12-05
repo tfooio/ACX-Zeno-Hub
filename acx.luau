@@ -1275,8 +1275,9 @@ if sr.AddChampionPicker then -- the game's own champion popup; its value is the 
 else
 	sr:AddDropdown("StatUnit", { Text = "Champion", Values = {}, Searchable = true })
 end
-sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Up to 2; 1 lock = 1 Stat Lock per roll, 2 = 3. None picked: stats at the wanted grade lock themselves." })
+sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Up to 2; 1 lock = 1 Stat Lock per roll, 2 = 3." })
 sr:AddDropdown("StatGrade", { Text = "Wanted grade", Values = { "B", "A", "S", "SS", "SSS" }, Default = 3, Tooltip = "SS and SSS need 3 stars." })
+sr:AddToggle("StatAll", { Text = "Reroll every stat", Default = false, Tooltip = "On: rerolls all stats each time. Off: stats already at the wanted grade are locked (uses Stat Locks)." })
 sr:AddSlider("StatMax", { Text = "Max rolls per run", Default = 100, Min = 0, Max = 5000, Rounding = 0, Tooltip = "0 = unlimited." })
 local statCur = sr:AddLabel("", true)
 local function refreshStatUnit()
@@ -1339,13 +1340,11 @@ local function statStep()
 		return true
 	end
 	if allWanted(rolls) then statStop("already all " .. gradeId .. " or better") return false end
-	if not manual and rolls then -- nothing picked: lock the stats that already meet the grade (at most 2 can, or the run would be over)
+	if not manual and not Toggles.StatAll.Value and rolls then -- nothing picked and "Reroll every stat" is off: lock the stats that already meet the grade (at most 2 can, or the run would be over)
 		for _, s in g.SR.stats() do
 			local v = rolls[s.id]
 			if v and idx[v.grade] >= want then locks[#locks + 1] = s.id end
 		end
-		local held = (g.Data:get("Items") or {}).stat_lock or 0
-		while #locks > 0 and held < (g.SR.getRerollCost(#locks).stat_lock or 0) do table.remove(locks) end -- cannot pay for every auto-lock: keep what we can, roll the rest
 		table.sort(locks)
 	end
 	for _, id in locks do
