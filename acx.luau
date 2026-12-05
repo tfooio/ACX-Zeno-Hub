@@ -306,6 +306,7 @@ local Tabs = {
 	Farm = Window:AddTab("Farm", "swords"),
 	Priority = Window:AddTab("Priority", "list-ordered"),
 	Raid = Window:AddTab("Raid", "castle"),
+	Party = Window:AddTab("Party", "handshake"),
 	Shops = Window:AddTab("Shops", "shopping-cart"),
 	Summon = Window:AddTab("Summon", "sparkles"),
 	Teams = Window:AddTab("Teams", "users-round"),
@@ -1958,11 +1959,78 @@ if not isfolder(dir) then makefolder(dir) end
 local P = { mine = {}, hopAt = 0, arrived = os.clock() } -- arrived: when this copy of the hub loaded = when this account entered the place
 QX.P = P
 
-local pf = Tabs.Raid:AddLeftGroupbox("Party Farm", "users")
+local pv = Tabs.Party:AddLeftGroupbox("Party", "users") -- first, so the two accounts are the first thing in the tab
+local pf = Tabs.Party:AddLeftGroupbox("Party Farm", "users")
 QX.card(pf, "party", { "PartyFarm" }, { "Party" }, function() return ("Party runs %d"):format(QX.stats.partyRuns or 0) end)
 pf:AddToggle("PartyFarm", { Text = "Party Farm", Default = false, Tooltip = "Raids together with the partner account. The host makes the room and starts it, the member joins. Neither goes back to the overworld alone. Both accounts need this on, on the same PC." })
 pf:AddInput("PartyName", { Text = "Partner", Default = "", Placeholder = "Roblox username", Finished = true })
-pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Tooltip = "Auto: the account with the lower UserId hosts. The raid and tier come from the host's Auto Raid settings." })
+local roleIcons -- tiles with the game's own icons (native window only)
+if NATIVE then pcall(function() local I = require(RSv.Config.ui.Icons) roleIcons = { Auto = I.Actions.Swap, Host = I.Raid.Key, Member = I.Inventory.Teams } end) end
+pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Icons = roleIcons, Tooltip = "Auto: the account with the lower UserId hosts. The raid and tier come from the host's Auto Raid settings." })
+pf:AddLabel("The host's Auto Raid settings (Raid tab) pick the raid and tier.", true)
+
+-- both accounts side by side: avatar, name, role and where they are right now
+if pv.AddUIPassthrough then
+	local GREEN, ORANGE, BLUE, GREY = Color3.fromRGB(80, 200, 120), Color3.fromRGB(240, 170, 60), Color3.fromRGB(90, 160, 240), Color3.fromRGB(130, 134, 150)
+	local function mk(class, props, parent) local o = Instance.new(class) for k, v in props do o[k] = v end o.Parent = parent return o end
+	local root = mk("Frame", { Name = "PartyCards", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0) })
+	local function makeCard(slot)
+		local f = mk("Frame", { Name = slot, BackgroundColor3 = Color3.fromRGB(26, 28, 42), Size = UDim2.new(0.5, -6, 1, 0), Position = slot == "Me" and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 6, 0, 0) }, root)
+		mk("UICorner", { CornerRadius = UDim.new(0, 12) }, f)
+		mk("UIStroke", { Color = Color3.fromRGB(70, 74, 100), Thickness = 1 }, f)
+		local img = mk("ImageLabel", { Name = "Avatar", BackgroundColor3 = Color3.fromRGB(40, 43, 62), Size = UDim2.fromOffset(84, 84), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12) }, f)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, img)
+		local dot = mk("Frame", { Name = "Dot", BackgroundColor3 = GREY, Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 30, 0, 86), ZIndex = 3 }, f)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
+		mk("UIStroke", { Color = Color3.fromRGB(26, 28, 42), Thickness = 3 }, dot)
+		local function line(y, h, size, bold) return mk("TextLabel", { BackgroundTransparency = 1, Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = size, TextColor3 = Color3.new(1, 1, 1), TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.new(1, -12, 0, h), Position = UDim2.new(0, 6, 0, y), Text = "" }, f) end
+		return { img = img, dot = dot, name = line(104, 24, 20, true), role = line(130, 20, 15, true), status = line(152, 22, 16, false) }
+	end
+	local cards = { me = makeCard("Me"), partner = makeCard("Partner") }
+	pv:AddUIPassthrough("PartyCards", { Instance = root, Height = 184 })
+	local thumbs = {}
+	local function portrait(c, uid)
+		if not uid or c.uid == uid then return end
+		c.uid = uid
+		task.spawn(function()
+			if not thumbs[uid] then
+				local ok, url = pcall(Players.GetUserThumbnailAsync, Players, uid, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+				thumbs[uid] = ok and url or ""
+			end
+			c.img.Image = thumbs[uid]
+		end)
+	end
+	local function paint(c, uid, name, role, status, color)
+		portrait(c, uid)
+		c.name.Text, c.role.Text, c.status.Text = name, role, status
+		c.role.TextColor3, c.status.TextColor3, c.dot.BackgroundColor3 = role == "HOST" and ORANGE or BLUE, color, color
+	end
+	local function where(place) return place == OVERWORLD_PLACE and "In the hub" or "In a run" end
+	local function refresh()
+		local want = tostring(Options.PartyName.Value or ""):gsub("%s", ""):lower()
+		if want ~= "" and want ~= P.name then P.setup() end -- one lookup per new name
+		local r = Options.PartyRole.Value
+		local partnerUid = want ~= "" and P.uid or nil
+		local meHost = r == "Host" or (r == "Auto" and partnerUid ~= nil and LP.UserId < partnerUid)
+		local roleMe, roleThem = r == "Auto" and not partnerUid and "" or (meHost and "HOST" or "MEMBER"), r == "Auto" and not partnerUid and "" or (meHost and "MEMBER" or "HOST")
+		paint(cards.me, LP.UserId, LP.DisplayName, roleMe, where(game.PlaceId), GREEN)
+		if want == "" then paint(cards.partner, nil, "No partner", "", "Type the name on the left", GREY) return end
+		if not partnerUid then paint(cards.partner, nil, want, "", "Name not found", ORANGE) return end
+		local d = P.read()
+		local name = d and d.name or want
+		if not P.alive(d) then paint(cards.partner, partnerUid, name, roleThem, "Not farming", GREY)
+		elseif P.sameServer() then paint(cards.partner, partnerUid, name, roleThem, "Here with you", GREEN)
+		else paint(cards.partner, partnerUid, name, roleThem, d.place == OVERWORLD_PLACE and "Other server" or "In a run", d.place == OVERWORLD_PLACE and ORANGE or BLUE) end
+	end
+	task.spawn(function()
+		task.wait(2) -- the P functions below are defined after this block
+		while true do
+			local ok, err = xpcall(refresh, debug.traceback)
+			if not ok then log("ERROR party card", err) task.wait(30) end
+			task.wait(2)
+		end
+	end)
+end
 
 -- Party Farm is a way to run Auto Raid: it switches Auto Raid on with it, and Auto Priority (which flips Auto Raid itself) is turned off.
 Toggles.PartyFarm:OnChanged(function()

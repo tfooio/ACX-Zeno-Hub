@@ -801,6 +801,15 @@ return function(env)
 
 	-- ===== window =====
 	local Window = {}
+	-- the game's tab bar only draws icons when EVERY tab has one, so each tab gets one of the game's own icons (an unknown tab gets the placeholder)
+	local TAB_ICONS = { Farm = { "Quests", "EnemiesDefeated" }, Priority = { "Actions", "Pin" }, Raid = { "Quests", "WeeklyRaid" }, Party = { "Quests", "ChampionsDiscovered" },
+		Shops = { "Windows", "Store" }, Summon = { "Windows", "Summon" }, Teams = { "Inventory", "Teams" }, Quests = { "Windows", "Quests" }, Units = { "Windows", "Inventory" },
+		Misc = { "Windows", "Crafting" }, Discord = { "Windows", "Updates" }, Settings = { "Windows", "Settings" } }
+	local function tabIcon(name)
+		local ref = TAB_ICONS[name]
+		local ok, v = pcall(function() return K.Icons[ref[1]][ref[2]] end)
+		return ok and v or K.Icons.Placeholder
+	end
 	function Window:AddTab(name, icon)
 		local content = Instance.new("ScrollingFrame")
 		content.Name = name content.BackgroundTransparency = 1 content.BorderSizePixel = 0
@@ -811,7 +820,7 @@ return function(env)
 		tabFrames[name] = content
 		if Lib._area then content.Parent = Lib._area end -- the shell builds its content when first opened, which may be before the tabs exist
 		local list = table.clone(peek(tabsState))
-		table.insert(list, { id = name, label = tc(name) })
+		table.insert(list, { id = name, label = tc(name), icon = tabIcon(name) })
 		tabsState:set(table.freeze(list))
 		if peek(selTab) == "" then selTab:set(name) end
 		task.defer(function() if Lib._show then Lib._show() end end)
