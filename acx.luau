@@ -1807,7 +1807,7 @@ task.spawn(function()
 						if claimChests(g) > 0 then lastNew = os.clock() end
 						task.wait(0.1)
 					until os.clock() > chestDeadline or (lastNew and os.clock() - lastNew > 2.5) -- the small and the big chest spawn a moment apart: keep looking after the first
-					if not lastNew then log("ERROR raid: no chest appeared within 12 s of the verdict") end
+					if not lastNew and lastOutcome ~= "defeat" then log("ERROR raid: no chest appeared within 12 s of the verdict") end
 					raidsDone += 1
 					local stageText = ""
 					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
