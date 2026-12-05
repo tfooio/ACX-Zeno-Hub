@@ -1645,6 +1645,11 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 end
 ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = table.move({ "All offered" }, 1, 1, #RAID_NAMES + 1, table.clone(RAID_NAMES)), Default = 1 })
 -- the raids on offer today (RaidRun.offeredPairs(day), the call the offer screen makes); All offered alternates between them
+-- wins left in this hour (RaidRun.allowanceLeft); 0 when unknown, which means "return"
+function QX.raidLeft()
+	local ok, v = pcall(function() return require(game:GetService("ReplicatedStorage").Config.RaidRun).allowanceLeft(bind().Data:get("RaidAllowance"), os.time()) end)
+	return ok and v or 0
+end
 function QX.raidWant()
 	if Options.RaidChoice.Value ~= "All offered" then return RAID_ID[Options.RaidChoice.Value] or "marines" end
 	local RSv = game:GetService("ReplicatedStorage")
@@ -1824,7 +1829,7 @@ task.spawn(function()
 					pcall(writefile, raidsFile, tostring(raidsDone))
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
-					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier and not Toggles.AutoPriority.Value) and "retry" or "lobby" -- under Auto Priority every raid returns to the overworld so the job list is looked at again
+					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier and (not Toggles.AutoPriority.Value or QX.raidLeft() > 0)) and "retry" or "lobby" -- under Auto Priority: retry while the hourly cap has room, then return so the job list is looked at again
 					RV.since, RV.lastAt = os.clock(), os.clock()
 					g.N.MatchResults_SetVote:FireServer(RV.vote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
