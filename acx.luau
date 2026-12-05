@@ -1641,8 +1641,7 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 	RAID_NAMES[#RAID_NAMES + 1] = name
 	RAID_ID[name] = id
 end
-RAID_NAMES[#RAID_NAMES + 1] = "All offered"
-ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = RAID_NAMES, Default = 1, Tooltip = "All offered: plays each raid on offer today in turn (two are open at a time)." })
+ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = table.move({ "All offered" }, 1, 1, #RAID_NAMES + 1, table.clone(RAID_NAMES)), Default = 1, Tooltip = "All offered: plays each raid on offer today in turn (two are open at a time)." })
 -- the raids on offer today (RaidRun.offeredPairs(day), the call the offer screen makes); All offered alternates between them
 function QX.raidWant()
 	if Options.RaidChoice.Value ~= "All offered" then return RAID_ID[Options.RaidChoice.Value] or "marines" end
@@ -3716,6 +3715,20 @@ local function perfOn()
 	end)
 	pcall(function() workspace.Terrain.WaterWaveSize, workspace.Terrain.WaterReflectance = 0, 0 end)
 	perfConn = workspace.DescendantAdded:Connect(function(d) perfInstance(d) end)
+	-- our own rig: invisible (client only, collision and physics untouched) and no clothes/accessories to render; it respawns with every place load
+	local function hideMine(c)
+		for _, d in c:GetDescendants() do
+			if d:IsA("BasePart") then d.Transparency = 1 elseif d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("Decal") or d:IsA("ParticleEmitter") or d:IsA("Trail") then d:Destroy() end
+		end
+	end
+	local function watchMine(c)
+		pcall(hideMine, c)
+		perfSaved.mineConn = c.DescendantAdded:Connect(function()
+			if Toggles.PerfMode.Value then task.defer(function() pcall(hideMine, c) end) end
+		end)
+	end
+	if LP.Character then watchMine(LP.Character) end
+	perfSaved.charConn = LP.CharacterAdded:Connect(function(c) if Toggles.PerfMode.Value then watchMine(c) end end)
 	task.spawn(function() -- sweep what is already there, in slices so the game does not freeze
 		local n = 0
 		for _, d in workspace:GetDescendants() do
@@ -3731,6 +3744,9 @@ end
 local function perfOff()
 	if perfConn then perfConn:Disconnect() perfConn = nil end
 	if perfSaved then
+		if perfSaved.mineConn then perfSaved.mineConn:Disconnect() end
+		if perfSaved.charConn then perfSaved.charConn:Disconnect() end
+		pcall(function() for _, d in LP.Character:GetDescendants() do if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then d.Transparency = 0 end end end)
 		pcall(function() settings().Rendering.QualityLevel = perfSaved.quality end)
 		pcall(function() Lighting.GlobalShadows = perfSaved.shadows end)
 		pcall(function()
