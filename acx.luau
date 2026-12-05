@@ -1344,6 +1344,8 @@ local function statStep()
 			local v = rolls[s.id]
 			if v and idx[v.grade] >= want then locks[#locks + 1] = s.id end
 		end
+		local held = (g.Data:get("Items") or {}).stat_lock or 0
+		while #locks > 0 and held < (g.SR.getRerollCost(#locks).stat_lock or 0) do table.remove(locks) end -- cannot pay for every auto-lock: keep what we can, roll the rest
 		table.sort(locks)
 	end
 	for _, id in locks do
