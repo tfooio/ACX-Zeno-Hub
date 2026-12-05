@@ -387,6 +387,7 @@ return function(env)
 			end
 			local listFrame
 			local listCard = K.Card(scope, { Name = "Options", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), Visible = false })
+				listCard.Parent = box._parent -- was never parented, so the tick list of every multi dropdown (Raid Shop items) never showed
 			local search = ""
 			local function rebuildList()
 				if listFrame then listFrame:Destroy() end

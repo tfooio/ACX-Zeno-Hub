@@ -340,6 +340,7 @@ function QX.count(msg)
 	elseif msg:find("^INFO boss result ") then k = msg:find("^INFO boss result victory") and "bossWon" or "bossLost"
 	elseif msg:find("^INFO raid over handled") then k = "raids"
 	elseif msg:find("^INFO raid shop bought") then k = "shopBuys"
+	elseif msg:find("^INFO tower shop bought") then k = "towerShopBuys"
 	elseif msg:find("^INFO daily end ") then k = "dailies"
 	elseif msg:find("^INFO banner unlock ") and msg:find("unlocked true") then k = "banners"
 	end
@@ -1322,32 +1323,34 @@ end)
 -- Network.PurchaseMerchantOffer:InvokeServer("RaidMerchant", offerIndex, quantity), after the client-side checks (world unlocked, weekly limit left, enough
 -- medals, quantity a multiple of the pack size, at most 99 packs). Live offers 2026-12-01: 1 trait_tokens 10, 2 secret_fruit 500 (5/week), 3 luck_booster 100,
 -- 4 shiny_token 1000 (3/week, needs the City world); the offers are always read from the live catalog.
-local SHOP_ID = "RaidMerchant"
+-- One builder for every merchant that sells for an item currency (Raid Merchant: raid medals, Tower Merchant: tower coins); same catalog, same purchase call.
+local function makeShop(SHOP_ID, tab, title, toggleId, itemsId, coinName, statKey, tip)
+local logName = title:lower()
 local shopLabel = {} -- dropdown text -> item id
 local shopValues = {}
 do
 	local ok, offers = pcall(function() return require(game:GetService("ReplicatedStorage").Config.MerchantCatalog).get(SHOP_ID).offers end)
-	if not ok then log("ERROR raid shop catalog", offers) offers = {} end
+	if not ok then log("ERROR " .. logName .. " catalog", offers) offers = {} end
 	for _, o in offers do
 		local name = o.itemId:gsub("_", " "):gsub("(%a)(%w*)", function(a, b) return a:upper() .. b end)
-		local text = ("%s (%d medals%s)"):format(name, o.price, o.weeklyLimit and (", " .. o.weeklyLimit .. "/week") or "")
+		local text = ("%s (%d %s%s)"):format(name, o.price, coinName, o.weeklyLimit and (", " .. o.weeklyLimit .. "/week") or "")
 		shopValues[#shopValues + 1] = text
 		shopLabel[text] = o.itemId
 	end
 end
-local shopBox = Tabs.Raid:AddLeftGroupbox("Raid Shop", "shopping-cart")
-QX.card(shopBox, "shop", { "AutoBuyRaidShop" }, {}, function() return ("Bought %d times"):format(QX.stats.shopBuys or 0) end)
-shopBox:AddToggle("AutoBuyRaidShop", { Text = "Auto Buy Raid Shop", Default = false, Tooltip = "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first." })
-shopBox:AddDropdown("RaidShopItems", { Text = "Items to buy", Values = shopValues, Multi = true, Default = {}, Tooltip = "Nothing is bought until you pick at least one item." })
+local shopBox = Tabs[tab]:AddLeftGroupbox(title, "shopping-cart")
+QX.card(shopBox, statKey, { toggleId }, {}, function() return ("Bought %d times"):format(QX.stats[statKey .. "Buys"] or 0) end)
+shopBox:AddToggle(toggleId, { Text = "Auto Buy " .. title, Default = false, Tooltip = tip })
+shopBox:AddDropdown(itemsId, { Text = "Items to buy", Values = shopValues, Multi = true, Default = {}, Tooltip = "Nothing is bought until you pick at least one item." })
 local shopBlocked = {} -- item id -> os.clock() until which a refused offer is left alone (never hammer the server)
 task.spawn(function()
 	while alive do
-		if Toggles.AutoBuyRaidShop.Value then
+		if Toggles[toggleId].Value then
 			local ok, err = xpcall(function()
 				local g = bind()
 				if not g.N then return end
 				local chosen = {}
-				for label in Options.RaidShopItems.Value do if shopLabel[label] then chosen[shopLabel[label]] = true end end
+				for label in Options[itemsId].Value do if shopLabel[label] then chosen[shopLabel[label]] = true end end
 				if next(chosen) == nil then return end
 				local RS = game:GetService("ReplicatedStorage")
 				local F = require(RS.Packages.Fusion)
@@ -1377,19 +1380,22 @@ task.spawn(function()
 					local sok, res = pcall(g.N.PurchaseMerchantOffer.InvokeServer, g.N.PurchaseMerchantOffer, SHOP_ID, i, qty)
 					if sok and res == true then
 						medals -= price
-						log("INFO raid shop bought", o.itemId, "x" .. qty, "for", price, "medals left", medals)
+						log("INFO " .. logName .. " bought", o.itemId, "x" .. qty, "for", price, coinName .. " left", medals)
 					else
 						shopBlocked[o.itemId] = os.clock() + 600
-						log("ERROR raid shop refused", o.itemId, "x" .. qty, "ok", tostring(sok), "result", tostring(res), "- waiting 10 min")
+						log("ERROR " .. logName .. " refused", o.itemId, "x" .. qty, "ok", tostring(sok), "result", tostring(res), "- waiting 10 min")
 					end
 					task.wait(1)
 				end
 			end, debug.traceback)
-			if not ok then log("ERROR raid shop", err) task.wait(30) end
+			if not ok then log("ERROR " .. logName, err) task.wait(30) end
 		end
 		task.wait(20)
 	end
 end)
+end
+makeShop("RaidMerchant", "Raid", "Raid Shop", "AutoBuyRaidShop", "RaidShopItems", "medals", "shop", "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first.")
+makeShop("TowerMerchant", "Raid", "Tower Shop", "AutoBuyTowerShop", "TowerShopItems", "coins", "towerShop", "Spends your Tower Coins on the items picked below, again and again, as soon as you can afford them.")
 
 -- ===== DISCORD WEBHOOK =====
 -- Posts an embed after every raid and boss, in the style of the Anime Adventures hub report: author line, "Victory - <title>", a stats line, Rewards/Drops from the
