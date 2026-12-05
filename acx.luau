@@ -340,6 +340,7 @@ function QX.count(msg)
 	elseif msg:find("^INFO star%-up ") then k = "starUps"
 	elseif msg:find("^INFO boss result ") then k = msg:find("^INFO boss result victory") and "bossWon" or "bossLost"
 	elseif msg:find("^INFO raid over handled") then k = "raids"
+	elseif msg:find("^INFO party run done") then k = "partyRuns"
 	elseif msg:find("^INFO raid shop bought") then k = "shopBuys"
 	elseif msg:find("^INFO tower shop bought") then k = "towerShopBuys"
 	elseif msg:find("^INFO daily end ") then k = "dailies"
@@ -1913,9 +1914,382 @@ local function pressText(text) -- press a visible button by its label, like a cl
 	return false
 end
 
+-- Walk to the raid pad in Champion City (Auto Raid and Party Farm both start a room from there). Champion City streams out when we are in another world
+-- (found 2026-11-30: RaidTrigger missing in Land of Ninjas), so warp first, then wait for it. Returns false when the pad was not found.
+function QX.raidPad()
+	local RS = game:GetService("ReplicatedStorage")
+	local city = workspace.Maps:FindFirstChild("champion_city")
+	local behaviour = city and city:FindFirstChild("Behaviour")
+	local trig = behaviour and behaviour:FindFirstChild("RaidTrigger")
+	local root = hrp()
+	if not trig or (root and (trig.Position - root.Position).Magnitude > 80) then
+		local wok, werr = xpcall(require(RS.Client.services.ClientHubWarpService).Warp, debug.traceback, "Raids", function() end)
+		if not wok then log("ERROR raid warp", werr) end
+		task.wait(8)
+		city = workspace.Maps:WaitForChild("champion_city", 15)
+		behaviour = city and city:WaitForChild("Behaviour", 15)
+		trig = behaviour and behaviour:WaitForChild("RaidTrigger", 15)
+		root = hrp()
+	end
+	if not trig or not root then log("ERROR raid pad not found after the warp") task.wait(10) return false end
+	for _ = 1, 8 do -- script teleports over ~50 studs are refused, so finish the walk in hops
+		local d = trig.Position - root.Position
+		if d.Magnitude <= 6 then break end
+		QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude - 4))
+		task.wait(0.4)
+	end
+	return true
+end
+
 local overSeen
 local RV = { vote = nil, since = 0, lastAt = 0 } -- the end-of-raid vote the server has not acted on yet
 local resultsWaitSince = nil -- when the current results screen started being awaited (see the ERROR log below)
+
+-- ===== PARTY FARM =====
+-- Raids together with another account (2026-12-05, owner: GilbertXII + Lobsterlegs55). One account hosts, the other is a member. They talk through a small state file each
+-- writes, AnimeChampionsX/party/<UserId>.json, which the other reads, so both accounts must run on the same PC (one workspace folder). Facts (docs/features/party-farm.md):
+-- a room is made with Lobby.SetChosenChallenge, the host invites with Lobby_InvitePlayer(userId) (same server only), the member joins with Lobby_RespondToInvite(roomId, true),
+-- everyone readies with Lobby.SetReady(true, 1) and the server starts when all are ready. After a run all members vote together (MatchResults_SetVote); a member who leaves a
+-- run alone is possible (MatchResults_LeaveRun), so the partner watch below makes the other one leave too. Rule (owner): a party member never goes back to the overworld alone.
+do
+local HS, TS, RSv = game:GetService("HttpService"), game:GetService("TeleportService"), game:GetService("ReplicatedStorage")
+local dir = ROOT .. "/party"
+if not isfolder(dir) then makefolder(dir) end
+local P = { mine = {}, hopAt = 0, arrived = os.clock() } -- arrived: when this copy of the hub loaded = when this account entered the place
+QX.P = P
+
+local pf = Tabs.Raid:AddLeftGroupbox("Party Farm", "users")
+QX.card(pf, "party", { "PartyFarm" }, { "Party" }, function() return ("Party runs %d"):format(QX.stats.partyRuns or 0) end)
+pf:AddToggle("PartyFarm", { Text = "Party Farm", Default = false, Tooltip = "Raids together with the partner account. The host makes the room and starts it, the member joins. Neither goes back to the overworld alone. Both accounts need this on, on the same PC." })
+pf:AddInput("PartyName", { Text = "Partner", Default = "", Placeholder = "Roblox username", Finished = true })
+pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Tooltip = "Auto: the account with the lower UserId hosts. The raid and tier come from the host's Auto Raid settings." })
+
+-- Party Farm is a way to run Auto Raid: it switches Auto Raid on with it, and Auto Priority (which flips Auto Raid itself) is turned off.
+Toggles.PartyFarm:OnChanged(function()
+	if Toggles.PartyFarm.Value then
+		if Toggles.AutoPriority and Toggles.AutoPriority.Value then Toggles.AutoPriority:SetValue(false) end
+		if not Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(true) end
+	elseif Toggles.AutoRaid.Value then
+		Toggles.AutoRaid:SetValue(false)
+	end
+	P.write()
+end)
+Toggles.AutoRaid:OnChanged(function() if not Toggles.AutoRaid.Value and Toggles.PartyFarm.Value then Toggles.PartyFarm:SetValue(false) end end)
+
+local function pfile(uid) return dir .. "/" .. uid .. ".json" end
+function P.write()
+	P.setup() -- host/member must be known before the partner reads it
+	local m = P.mine
+	m.t, m.uid, m.name, m.place, m.job, m.on, m.host = os.time(), LP.UserId, LP.Name, game.PlaceId, game.JobId, Toggles.PartyFarm.Value, P.isHost == true
+	local ok, err = pcall(writefile, pfile(LP.UserId), HS:JSONEncode(m))
+	if not ok then log("ERROR party state write", tostring(err)) end
+end
+function P.read() -- the partner's file; the last good copy when a read fails (a half-written file fails once)
+	if not P.uid then return nil end
+	local ok, d = pcall(function() return HS:JSONDecode(readfile(pfile(P.uid))) end)
+	if ok and type(d) == "table" then P.cache = d end
+	return P.cache
+end
+function P.alive(d) return d ~= nil and d.on == true and math.abs(os.time() - (d.t or 0)) < 30 end
+function P.sameServer() return P.uid ~= nil and Players:GetPlayerByUserId(P.uid) ~= nil end
+-- the partner's UserId (from its state file, else Roblox) and which of us hosts
+function P.setup()
+	local name = tostring(Options.PartyName.Value or ""):gsub("%s", "")
+	if name == "" then return false, "set the partner name" end
+	if name:lower() ~= P.name then P.name, P.uid, P.cache = name:lower(), nil, nil end
+	if not P.uid then
+		local okl, files = pcall(listfiles, dir)
+		for _, f in okl and files or {} do
+			local okr, d = pcall(function() return HS:JSONDecode(readfile(f)) end)
+			if okr and type(d) == "table" and tostring(d.name):lower() == P.name and d.uid ~= LP.UserId then P.uid = d.uid break end
+		end
+		if not P.uid then
+			local oki, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+			if oki then P.uid = id end
+		end
+		if not P.uid then return false, ("partner '%s' not found"):format(name) end
+	end
+	if P.uid == LP.UserId then return false, "the partner is this account" end
+	local r = Options.PartyRole.Value
+	P.isHost = r == "Host" or (r == "Auto" and LP.UserId < P.uid)
+	return true
+end
+function QX.partyHost() return P.setup() and P.isHost == true end
+function QX.partyOpened(opened) local d = P.read() return d and type(d.opened) == "number" and math.min(opened, d.opened) or opened end
+function P.snap(g) -- the numbers the partner needs from us
+	local m = P.mine
+	m.opened = g.openedTier and g.openedTier() or 1
+	m.left = QX.raidLeft()
+	local okc, w = pcall(function() return require(RSv.Config.RaidRun).allowanceWait(g.Data:get("RaidAllowance"), os.time()) end)
+	m.capWait = okc and w or 0
+end
+task.spawn(function()
+	waitReady()
+	while alive do
+		if Toggles.PartyFarm.Value then
+			local ok, err = xpcall(function() P.setup() P.snap(bind()) P.write() end, debug.traceback)
+			if not ok then log("ERROR party state", err) end
+		end
+		task.wait(3)
+	end
+end)
+
+-- invites: only the partner's (the host) is accepted; anyone else's is left to the game's own prompt
+do
+	local okN, N = pcall(require, RSv.Network)
+	if okN then
+		local c1 = N.Lobby_InviteReceived.OnClientEvent:Connect(function(_, lobbyId, info)
+			if not alive or not Toggles.PartyFarm.Value or type(info) ~= "table" or not P.setup() or P.isHost then return end
+			if info.inviterUserId == P.uid then
+				log("INFO party invite from the host, joining", tostring(lobbyId), tostring(info.baseId), "tier", tostring(info.tier))
+				N.Lobby_RespondToInvite:FireServer(lobbyId, true)
+			end
+		end)
+		local c2 = N.Lobby_InviteResponse.OnClientEvent:Connect(function(uid, reply)
+			if alive and uid == P.uid then log("INFO party invite answer", tostring(reply)) end
+		end)
+		local c3 = TS.TeleportInitFailed:Connect(function(plr, res, msg)
+			if plr == LP then
+				P.mine.hopFails = (P.mine.hopFails or 0) + 1
+				log("ERROR party hop refused", tostring(res), tostring(msg), "fails", P.mine.hopFails)
+			end
+		end)
+		Library:OnUnload(function() c1:Disconnect() c2:Disconnect() c3:Disconnect() end)
+	end
+end
+
+local function blockText(why) -- a refusal is a table { template = "No {classes}", args = { classes = { text = "Vanguards" } } } (read live 2026-12-04), "" or nil when allowed
+	if type(why) == "table" then
+		local cls = why.args and why.args.classes
+		return ((why.template or "Not allowed"):gsub("{classes}", type(cls) == "table" and tostring(cls.text) or tostring(cls)))
+	end
+	return type(why) == "string" and why ~= "" and why or nil
+end
+local function blockOf(room, uid)
+	local i = table.find(room.memberUserIds or {}, uid)
+	return i and blockText(room.memberBlockReasons and room.memberBlockReasons[i])
+end
+local function who(pst) return (pst and pst.name) or tostring(Options.PartyName.Value) end
+local function leave(Lobby, why, backoff)
+	log("INFO party: leaving the room", why)
+	pcall(Lobby.Leave)
+	P.backoff = os.clock() + (backoff or 5)
+	P.roomId = nil
+	task.wait(1.5)
+end
+
+-- A free public server that both accounts can enter (2+ free slots), from the games API; nil when the list cannot be read.
+function P.freeServer()
+	local ok, res = pcall(function() return HS:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/" .. OVERWORLD_PLACE .. "/servers/Public?limit=50&sortOrder=Asc")) end)
+	local best
+	for _, s in ok and type(res) == "table" and res.data or {} do
+		local free = (s.maxPlayers or 0) - (s.playing or 0)
+		if s.id ~= game.JobId and free >= 3 and (not best or free > best.free) then best = { id = s.id, free = free } end
+	end
+	return best and best.id
+end
+
+-- Not in the same server: the member goes to the host's server (TeleportToPlaceInstance with the host's JobId, from its state file). If that fails 3 times the member
+-- asks the host to come instead (swap). If that fails too the host picks a free public server (meet) and both go there. After 5 minutes it starts over.
+function P.hop(pst)
+	local m = P.mine
+	if (m.swap or m.meet) and os.time() - (m.swapAt or 0) > 300 then m.swap, m.meet, m.hopFails = nil, nil, 0 end
+	if not P.isHost and not m.swap and (m.hopFails or 0) >= 3 then m.swap, m.swapAt, m.hopFails = true, os.time(), 0 log("INFO party: cannot reach the host's server, asking the host to come") end
+	if P.isHost and pst.swap and not m.meet and (m.hopFails or 0) >= 3 then
+		local id = P.freeServer()
+		log("INFO party: cannot reach the partner's server either, meeting in", tostring(id))
+		if id then m.meet, m.swapAt, m.hopFails = id, os.time(), 0 else m.hopFails = 0 end
+	end
+	local target = (pst.meet and { job = pst.meet }) or (m.meet and { job = m.meet }) or (not P.isHost and not m.swap and pst) or (P.isHost and pst.swap and pst) or nil
+	if not target then setBit("raid", ("Party: waiting for %s to join this server"):format(who(pst))) return end
+	if os.clock() < P.hopAt then setBit("raid", ("Party: joining %s's server"):format(who(pst))) return end
+	P.hopAt = os.clock() + 25
+	log("INFO party hop to", who(pst), "job", tostring(target.job))
+	setBit("raid", ("Party: joining %s's server"):format(who(pst)))
+	P.write()
+	local ok, err = pcall(TS.TeleportToPlaceInstance, TS, OVERWORLD_PLACE, target.job, LP)
+	if not ok then m.hopFails = (m.hopFails or 0) + 1 log("ERROR party hop", tostring(err)) end
+end
+
+function P.hostStep(g, Lobby, room, pst)
+	local Fusion = require(RSv.Packages.Fusion)
+	local name = who(pst)
+	local capWait = math.max(P.mine.capWait or 0, pst.capWait or 0) -- 15 wins per hour each; both must have room
+	if capWait > 0 then
+		setBit("raid", ("Party: 15 wins/hour cap reached, next one in %d:%02d"):format(capWait // 60, capWait % 60))
+		task.wait(math.min(capWait, 20))
+		return
+	end
+	if room == nil then
+		P.roomId = nil
+		if os.clock() < (P.backoff or 0) then setBit("raid", "Party: waiting a moment before the next room") return end
+		raidBusy = true
+		setBit("raid", "Party: making the room")
+		if not QX.raidPad() then return end
+		local startTier = raidTierNumber(math.min(g.openedTier and g.openedTier() or 1, type(pst.opened) == "number" and pst.opened or 1)) -- a tier both accounts have open
+		if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end
+		local want = QX.raidWant()
+		QX.applyTeam("raid:" .. want) -- our team for this raid goes on before the room exists, like the solo start
+		Lobby.SetChosenChallenge(want, startTier)
+		task.wait(1.5)
+		if Fusion.peek(Lobby.CurrentLobby) == nil then
+			log("ERROR party room was not made", want, "tier", startTier) -- the server's reason is in the game's alert (not on offer, tier locked, ...)
+			P.backoff = os.clock() + 20
+			return
+		end
+		log("INFO party room made", want, "tier", startTier)
+		return
+	end
+	if P.roomId ~= room.id then P.roomId, P.invites, P.inviteAt, P.joined, P.readySince, P.waitSince, P.banTried = room.id, 0, 0, false, nil, nil, false end
+	if room.leaderUserId ~= LP.UserId then leave(Lobby, "not our room") return end
+	local i = table.find(room.memberUserIds, P.uid)
+	if not i then
+		if P.joined then leave(Lobby, name .. " left the room") return end -- one leaves, the other leaves too; a fresh room is made next
+		if room.state ~= "selecting" then return end
+		if os.clock() - P.inviteAt > 8 then
+			if P.invites >= 12 then log("ERROR party:", name, "did not join after 12 invites") leave(Lobby, "no answer to the invites", 30) return end
+			P.inviteAt, P.invites = os.clock(), P.invites + 1
+			log("INFO party invite", name, "#", P.invites)
+			g.N.Lobby_InvitePlayer:FireServer(P.uid)
+		end
+		setBit("raid", ("Party: waiting for %s to join (invite %d)"):format(name, P.invites))
+		return
+	end
+	P.joined = true
+	local mine = blockOf(room, LP.UserId)
+	if mine then
+		if not P.banTried then P.banTried = true QX.applyTeam("raid_ban") task.wait(2.5) return end
+		log("ERROR party host blocked:", mine)
+		leave(Lobby, "we are blocked: " .. mine, 60)
+		return
+	end
+	local theirs = blockOf(room, P.uid)
+	if theirs then
+		P.pBlockSince = P.pBlockSince or os.clock()
+		setBit("raid", ("Party: %s cannot play this yet (%s)"):format(name, theirs))
+		if os.clock() - P.pBlockSince > 45 then log("ERROR party:", name, "is blocked:", theirs) P.pBlockSince = nil leave(Lobby, "partner blocked", 60) end
+		return
+	end
+	P.pBlockSince = nil
+	if table.find(room.readyUserIds or {}, LP.UserId) then -- the server counts down and teleports; if it does not within 60 s, start over
+		P.readySince = P.readySince or os.clock()
+		setBit("raid", "Party: starting")
+		if os.clock() - P.readySince > 60 then P.readySince = nil leave(Lobby, "ready for 60 s without a teleport") end
+		return
+	end
+	P.readySince = nil
+	if not table.find(room.readyUserIds or {}, P.uid) then -- the host readies last
+		P.waitSince = P.waitSince or os.clock()
+		setBit("raid", ("Party: waiting for %s to ready up"):format(name))
+		if os.clock() - P.waitSince > 120 then P.waitSince = nil log("ERROR party:", name, "did not ready up in 2 min") leave(Lobby, "partner not ready", 20) end
+		return
+	end
+	P.waitSince = nil
+	log("INFO party: everyone is in and the partner is ready, starting")
+	Lobby.SetReady(true, 1)
+	for _ = 1, 10 do -- the first press is sometimes not taken (see the solo start)
+		task.wait(2)
+		local cur = Fusion.peek(Lobby.CurrentLobby)
+		if cur == nil or table.find(cur.readyUserIds or {}, LP.UserId) then break end
+		Lobby.SetReady(true, 1)
+	end
+end
+
+function P.memberStep(g, Lobby, room, pst)
+	local name = who(pst)
+	if room == nil then P.roomId = nil setBit("raid", ("Party: waiting for %s's invite"):format(name)) return end
+	if P.roomId ~= room.id then P.roomId, P.teamFor, P.readyAt, P.banTried = room.id, nil, 0, false end
+	if room.leaderUserId ~= P.uid or not table.find(room.memberUserIds, P.uid) then leave(Lobby, "not the host's room") return end
+	local base = room.gamemodeData and room.gamemodeData.baseId
+	if base and P.teamFor ~= room.id then
+		P.teamFor = room.id
+		QX.applyTeam("raid:" .. base) -- the team set for this raid, like the host did
+	end
+	local mine = blockOf(room, LP.UserId)
+	if mine then
+		if not P.banTried then P.banTried = true QX.applyTeam("raid_ban") task.wait(2.5) return end
+		log("ERROR party member blocked:", mine)
+		setBit("raid", ("Party: cannot play this raid (%s)"):format(mine))
+		return -- the host leaves the room after 45 s
+	end
+	P.banTried = false
+	if room.state == "selecting" and not table.find(room.readyUserIds or {}, LP.UserId) and os.clock() - P.readyAt > 2 then
+		P.readyAt = os.clock()
+		log("INFO party: ready")
+		Lobby.SetReady(true, 1)
+	end
+	setBit("raid", "Party: ready, waiting for the host")
+end
+
+-- one step of the overworld side (called by the raid loop instead of the solo start)
+function QX.partyStep(g, Lobby, room)
+	local ok, why = P.setup()
+	if not ok then setBit("raid", "Party: " .. why) return end
+	P.snap(g)
+	P.write()
+	local pst = P.read()
+	local name = who(pst)
+	if not P.alive(pst) then setBit("raid", ("Party: waiting for %s (Party Farm on, same PC)"):format(name)) return end
+	if pst.host == P.isHost then
+		setBit("raid", "Party: both accounts are set to " .. (P.isHost and "host" or "member"))
+		P.clashAt = P.clashAt or os.clock() -- the partner's file may be stale for a few seconds after a reload
+		if os.clock() - P.clashAt > 20 and os.clock() - (P.clashLog or 0) > 60 then
+			P.clashLog = os.clock()
+			log("ERROR party: both accounts act as", P.isHost and "host" or "member", "- change one Role")
+		end
+		return
+	end
+	P.clashAt = nil
+	if not P.sameServer() then
+		-- never alone: a room without the partner is dropped, then the servers are joined up
+		if room ~= nil then leave(Lobby, "partner is not in this server") return end
+		if pst.place == OVERWORLD_PLACE then P.hop(pst) else setBit("raid", ("Party: waiting for %s (in a run or loading)"):format(name)) end
+		return
+	end
+	P.mine.hopFails, P.mine.swap, P.mine.meet = 0, nil, nil
+	if P.isHost then P.hostStep(g, Lobby, room, pst) else P.memberStep(g, Lobby, room, pst) end
+end
+
+-- inside a run: when the partner is gone (and the run is still going) we leave too. Grace: the partner may load a minute after us.
+function QX.partyRunWatch(g, ended)
+	if not P.setup() then return false end
+	if P.sameServer() then P.goneAt = nil return false end
+	if ended or os.clock() - P.arrived < 90 then return false end -- a finished run is handled by the vote, which returns when the partner is gone
+	P.goneAt = P.goneAt or os.clock()
+	if os.clock() - P.goneAt < 10 then return false end
+	if os.clock() - (P.leaveAt or 0) > 3 then
+		P.leaveAt = os.clock()
+		log("INFO party: the partner left the run, leaving too")
+		setBit("raid", "Party: partner left, leaving the run")
+		g.N.MatchResults_LeaveRun:FireServer(1) -- what the game's Forfeit button sends (ticket 1 like the votes)
+	end
+	return true
+end
+
+-- after a run: the host decides retry/lobby (the solo rule plus: both accounts have wins left, the partner is still here), the member votes the same. nil = no vote yet.
+function QX.partyDecide(solo)
+	if not P.setup() then return "lobby" end
+	if not P.isHost then return nil end
+	local d = solo
+	local pst = P.read()
+	if d == "retry" and (not P.sameServer() or math.min(QX.raidLeft(), pst and type(pst.left) == "number" and pst.left or 0) <= 0) then d = "lobby" end
+	P.mine.vote, P.mine.voteAt = d, os.time()
+	P.write()
+	log("INFO party decision", d)
+	return d
+end
+function QX.partyVoteNow(RV)
+	if not P.setup() then return nil end
+	if P.isHost then
+		if RV.vote == "retry" and not P.sameServer() then return QX.partyDecide("lobby") end -- the partner left after the vote: a retry would start alone
+		return nil
+	end
+	local pst = P.read()
+	if pst and pst.vote and (pst.voteAt or 0) >= (RV.at or 0) - 15 then return pst.vote end -- only a decision made for this result
+	if not P.sameServer() then return "lobby" end
+	return nil
+end
+end
 task.spawn(function()
 	waitReady()
 	while alive do
@@ -1926,6 +2300,7 @@ task.spawn(function()
 				if not g.N then return end
 				if game.PlaceId == RAID_PLACE then
 					FS.need()
+					if Toggles.PartyFarm.Value and QX.partyRunWatch(g, resultsOver or lastOutcome ~= nil) then return end -- the partner left the run: so do we
 					local over = resultsOver -- the server's verdict; the on-screen Return button is only a fallback
 					-- FIXED 2026-12-03: the fallback used to fire on any visible "Return" label, also in the middle of a raid (live: 20:54:58, 96 s in, no verdict). That marked the
 					-- raid handled (overSeen), so the REAL victory 2 minutes later was skipped: no chest, no key spent, and the game teleported us out 12 s later. The server's own
@@ -1952,11 +2327,17 @@ task.spawn(function()
 					resultsWaitSince = nil
 					if not over then overSeen = false RV.vote = nil return end
 					if overSeen then -- this results screen was already handled (a retry reuses the same server)
+						-- party: the member votes what the host decided (a fresh decision only), the host re-decides if the partner is gone
+						if Toggles.PartyFarm.Value then
+							local pv = QX.partyVoteNow(RV)
+							if pv and pv ~= RV.vote then RV.vote, RV.since, RV.lastAt = pv, os.clock(), 0 end
+						end
 						-- the vote can be refused: Retry/Next stay locked ~30 s after a win (owner screenshot 2026-11-30, "Retry 0:26"; the hub sat 5 min after one early
 						-- vote). Send it again every 2 s; if Retry is still refused after 45 s, fall back to Return.
 						if RV.vote and os.clock() - RV.lastAt > 2 then
-							if RV.vote == "retry" and os.clock() - RV.since > 45 then
+							if RV.vote == "retry" and os.clock() - RV.since > 45 and (not Toggles.PartyFarm.Value or QX.partyHost()) then
 								RV.vote = "lobby"
+								if Toggles.PartyFarm.Value then QX.partyDecide("lobby") end
 								log("ERROR raid retry still refused after 45 s, returning instead")
 							end
 							RV.lastAt = os.clock()
@@ -1965,6 +2346,7 @@ task.spawn(function()
 						return
 					end
 					overSeen = true
+					RV.at = os.time() -- party members only follow a host decision made after this moment
 					-- raid over (won or lost) -> chest, count, leave. The run chest does not exist yet when the verdict arrives (live 2026-11-30: 0 chests at the banner,
 					-- spawned ~4 s later, and a vote sent before it skipped it), so claim the moment it appears, then leave at once.
 					local chestDeadline = os.clock() + 12
@@ -1978,7 +2360,8 @@ task.spawn(function()
 					local stageText = ""
 					for _, d in LP.PlayerGui:GetDescendants() do if d:IsA("TextLabel") and d.Name == "StageLabel" then stageText = d.Text:gsub("^Raid %- ", "") end end
 					local opened = g.openedTier and g.openedTier() or 1
-					local autoMode = Options.RaidTier.Value == AUTO_TIER
+					if Toggles.PartyFarm.Value then opened = QX.partyOpened(opened) end -- the tier is chosen for both accounts
+					local autoMode = Options.RaidTier.Value == AUTO_TIER and (not Toggles.PartyFarm.Value or QX.partyHost()) -- the member's own tier progress is not touched by party runs
 					local playedTier = autoMode and select(3, autoLoad()) or raidTierNumber(opened)
 					if autoMode and playedTier < 1 then playedTier = raidTierNumber(opened) end
 					reportRun("Raid", (Options.RaidChoice.Value or "Raid") .. " (Tier " .. playedTier .. ")", stageText, lastOutcome == "victory" and true or (lastOutcome == "defeat" and false or nil))
@@ -1992,13 +2375,16 @@ task.spawn(function()
 					setBit("raid", ("Raid: finished %d"):format(raidsDone))
 					-- no waiting: the chest request and the vote go out back to back (owner 2026-11-30: do not wait for the results screen)
 					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier and (not Toggles.AutoPriority.Value or QX.raidLeft() > 0)) and "retry" or "lobby" -- under Auto Priority: retry while the hourly cap has room, then return so the job list is looked at again
+					if Toggles.PartyFarm.Value then RV.vote = QX.partyDecide(RV.vote) end -- host: also needs the partner's cap and presence, then tells the member; member: nil until the host has decided
 					RV.since, RV.lastAt = os.clock(), os.clock()
-					g.N.MatchResults_SetVote:FireServer(RV.vote, 1) -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
+					if RV.vote then g.N.MatchResults_SetVote:FireServer(RV.vote, 1) end -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
+					if Toggles.PartyFarm.Value then log("INFO party run done", tostring(RV.vote)) end
 					task.wait(1) -- overSeen keeps this results screen from being handled twice
 				elseif game.PlaceId == OVERWORLD_PLACE then
 					local Lobby = require(RS.Client.services.ClientLobbyService)
 					local room = require(RS.Packages.Fusion).peek(Lobby.CurrentLobby)
+					if Toggles.PartyFarm.Value then QX.partyStep(g, Lobby, room) return end -- the party starter replaces the solo one below
 					-- a room we are ready in is about to teleport; an unready one (seen 2026-11-30: curse_city tier 3, state "selecting", stuck 10 min) needs the start sent again
 					if room ~= nil and table.find(room.readyUserIds or {}, LP.UserId) then
 						-- ready, so the teleport should come within ~20 s; if it does not (seen on GilbertXII 2026-12-02: the lobby sat open for minutes) leave the room and start again
@@ -2024,27 +2410,7 @@ task.spawn(function()
 					if room ~= nil then log("INFO raid room is not ready, starting it", tostring(room.state)) end
 					raidBusy = true
 					setBit("raid", "Raid: starting")
-					-- Champion City streams out when we are in another world (found 2026-11-30: RaidTrigger missing in Land of Ninjas), so warp first, then wait for it
-					local city = workspace.Maps:FindFirstChild("champion_city")
-					local behaviour = city and city:FindFirstChild("Behaviour")
-					local trig = behaviour and behaviour:FindFirstChild("RaidTrigger")
-					local root = hrp()
-					if not trig or (root and (trig.Position - root.Position).Magnitude > 80) then
-						local wok, werr = xpcall(require(RS.Client.services.ClientHubWarpService).Warp, debug.traceback, "Raids", function() end)
-						if not wok then log("ERROR raid warp", werr) end
-						task.wait(8)
-						city = workspace.Maps:WaitForChild("champion_city", 15)
-						behaviour = city and city:WaitForChild("Behaviour", 15)
-						trig = behaviour and behaviour:WaitForChild("RaidTrigger", 15)
-						root = hrp()
-					end
-					if not trig or not root then log("ERROR raid pad not found after the warp") task.wait(10) return end
-					for _ = 1, 8 do -- script teleports over ~50 studs are refused, so finish the walk in hops
-						local d = trig.Position - root.Position
-						if d.Magnitude <= 6 then break end
-						QX.hop(root, root.Position + d.Unit * math.min(35, d.Magnitude - 4))
-						task.wait(0.4)
-					end
+					if not QX.raidPad() then return end
 					local startTier = raidTierNumber(g.openedTier and g.openedTier() or 1)
 					if Options.RaidTier.Value == AUTO_TIER then local _, w = autoLoad() autoSave(startTier, w, startTier) end -- remember which tier this run is
 					-- A raid's daily wildcard can ban a class (Curse City "No Vanguards"); the server then refuses the ready press for ever (owner, 2026-12-04: hours stuck).
@@ -2091,7 +2457,7 @@ task.spawn(function()
 			raidBusy = false
 			if not ok then log("ERROR raid", err) task.wait(3) end
 		end
-		task.wait(game.PlaceId == RAID_PLACE and 0.25 or 5) -- inside a raid: notice the verdict at once
+		task.wait(game.PlaceId == RAID_PLACE and 0.25 or (Toggles.PartyFarm.Value and 2 or 5)) -- inside a raid: notice the verdict at once; a party waits for its partner, so it looks more often
 	end
 end)
 
