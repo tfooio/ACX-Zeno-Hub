@@ -1257,7 +1257,7 @@ end
 do -- scoped: the file is at Luau's 200-local limit
 local sr = Tabs.Units:AddRightGroupbox("Stat Reroll", "dices")
 QX.card(sr, "stat", { "AutoStat" }, { "Stat" }, function() return ("Stat rolls %d"):format(QX.stats.statRolls or 0) end)
-sr:AddToggle("AutoStat", { Text = "Auto Stat Reroll", Default = false, Tooltip = "Stops once every stat hits the wanted grade. Lock the stats you want to keep." })
+sr:AddToggle("AutoStat", { Text = "Auto Stat Reroll", Default = false, Tooltip = "Stops once every stat hits the wanted grade." })
 local statUid = {} -- dropdown label -> champion uid (Obsidian fallback only)
 if sr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
 	sr:AddChampionPicker("StatUnit", { Text = "Champion", Subtitle = "Select a champion to reroll",
@@ -1275,7 +1275,7 @@ if sr.AddChampionPicker then -- the game's own champion popup; its value is the 
 else
 	sr:AddDropdown("StatUnit", { Text = "Champion", Values = {}, Searchable = true })
 end
-sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Up to 2. 1 lock costs 1 Stat Lock per roll, 2 cost 3." })
+sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Up to 2; 1 lock = 1 Stat Lock per roll, 2 = 3. None picked: stats at the wanted grade lock themselves." })
 sr:AddDropdown("StatGrade", { Text = "Wanted grade", Values = { "B", "A", "S", "SS", "SSS" }, Default = 3, Tooltip = "SS and SSS need 3 stars." })
 sr:AddSlider("StatMax", { Text = "Max rolls per run", Default = 100, Min = 0, Max = 5000, Rounding = 0, Tooltip = "0 = unlimited." })
 local statCur = sr:AddLabel("", true)
@@ -1306,6 +1306,7 @@ local function refreshStatUnit()
 end
 local statRuns, statGap, statSlow = 0, 0, 0 -- rolls this run, seconds between rolls, consecutive "Slow down"s (same rate limit handling as the trait roll)
 local STAT_SLOW_MAX = 8
+local statLast = {} -- { uid, r }: the newest statRolls the server returned
 local function statStop(text)
 	Toggles.AutoStat:SetValue(false)
 	setBit("claim", "Stat: " .. text)
@@ -1328,6 +1329,8 @@ local function statStep()
 	for label, on in Options.StatLock.Value do if on then locks[#locks + 1] = label:lower() end end -- the stat ids are the lower-case names
 	table.sort(locks)
 	if #locks > 2 then statStop("lock 2 stats at most") return false end
+	local manual = #locks > 0
+	local rolls = statLast.uid == uid and statLast.r or c.stat_rolls -- the last answer is fresher than the data store right after a roll
 	local function allWanted(r) -- every stat at the wanted grade or better
 		for _, s in g.SR.stats() do
 			local v = r and r[s.id]
@@ -1335,8 +1338,14 @@ local function statStep()
 		end
 		return true
 	end
-	local rolls = c.stat_rolls
 	if allWanted(rolls) then statStop("already all " .. gradeId .. " or better") return false end
+	if not manual and rolls then -- nothing picked: lock the stats that already meet the grade (at most 2 can, or the run would be over)
+		for _, s in g.SR.stats() do
+			local v = rolls[s.id]
+			if v and idx[v.grade] >= want then locks[#locks + 1] = s.id end
+		end
+		table.sort(locks)
+	end
 	for _, id in locks do
 		local v = rolls and rolls[id]
 		if not v then statStop("roll the champion once in the game first") return false end
@@ -1363,6 +1372,7 @@ local function statStep()
 		return false
 	end
 	statSlow = 0
+	statLast.uid, statLast.r = uid, res.statRolls
 	statRuns += 1
 	QX.stats.statRolls = (QX.stats.statRolls or 0) + 1
 	local summary = g.SR.summarize(res.statRolls)
@@ -1371,7 +1381,7 @@ local function statStep()
 	if allWanted(res.statRolls) then statStop("got " .. summary .. " after " .. statRuns .. " rolls") end
 	return true
 end
-Toggles.AutoStat:OnChanged(function() if Toggles.AutoStat.Value then statRuns, statGap, statSlow = 0, 0, 0 end end)
+Toggles.AutoStat:OnChanged(function() if Toggles.AutoStat.Value then statRuns, statGap, statSlow = 0, 0, 0 statLast.uid = nil end end)
 task.spawn(function()
 	waitReady()
 	local lastList = 0
