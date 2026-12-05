@@ -808,7 +808,7 @@ local cl = Tabs.Quests:AddLeftGroupbox("Auto Claim", "gift")
 QX.card(cl, "claim", { "AutoClaim" }, { "Last claim" })
 cl:AddToggle("AutoClaim", {
 	Text = "Auto Claim",
-	Tooltip = "Every 30 s claims finished quests, Champion Pass rewards, milestones and the daily bonus.",
+	Tooltip = "Every 30 s claims finished quests, Champion Pass rewards, milestones, Index rewards and the daily bonus.",
 	Default = true,
 })
 local function claimAll()
@@ -820,6 +820,7 @@ local function claimAll()
 	end
 	try("ClaimAllSeasonPass")
 	try("ClaimAllMilestones")
+	try("ClaimAllDiscoveries") -- Index (discovery) rewards, Update 1
 	try("ClaimDailyBonus")
 	for id in g.Data:get("QuestProgress") or {} do -- refused politely until the quest is complete
 		try("ClaimQuest", id)
@@ -1640,7 +1641,19 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 	RAID_NAMES[#RAID_NAMES + 1] = name
 	RAID_ID[name] = id
 end
-ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = RAID_NAMES, Default = 1 })
+RAID_NAMES[#RAID_NAMES + 1] = "All offered"
+ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = RAID_NAMES, Default = 1, Tooltip = "All offered: plays each raid on offer today in turn (two are open at a time)." })
+-- the raids on offer today (RaidRun.offeredPairs(day), the call the offer screen makes); All offered alternates between them
+function QX.raidWant()
+	if Options.RaidChoice.Value ~= "All offered" then return RAID_ID[Options.RaidChoice.Value] or "marines" end
+	local RSv = game:GetService("ReplicatedStorage")
+	local RR, RM = require(RSv.Config.RaidRun), require(RSv.Config.RaidMode)
+	local day = RSv:GetAttribute(RM.DAY_ATTRIBUTE) or require(RSv.Config.Quests).dailyCurrentDay()
+	local ids = {}
+	for _, pr in RR.offeredPairs(day) do ids[#ids + 1] = pr.baseId end
+	QX.raidRot = (QX.raidRot or 0) % #ids + 1
+	return ids[QX.raidRot]
+end
 ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
 -- Tiers 1-10 are listed, locked ones marked. The game has no top tier (enemy level +5 per tier), but rewards stop growing at tier 5 and the full chest
 -- starts at tier 7 (RaidRun.lastGrowthTier / FULL_CHEST_TIER), so 10 is plenty. A locked pick plays the highest open tier. "Highest" = newest open tier.
@@ -1880,7 +1893,7 @@ task.spawn(function()
 						end
 						return type(why) == "string" and why ~= "" and why or nil
 					end
-					local want = RAID_ID[Options.RaidChoice.Value] or "marines"
+					local want = QX.raidWant()
 					QX.applyTeam("raid:" .. want)
 					Lobby.SetChosenChallenge(want, startTier)
 					task.wait(1.5)
@@ -2143,7 +2156,7 @@ end)
 -- tower pays first clears only (no claim step), so a run that is not a new best pays nothing and the next run waits 30 min. Return = MatchResults_SetVote("lobby", 1).
 -- UNVERIFIED: the Elemental Tower (pays on Tower_Claim(runId), 3 claims a day, tires the team).
 QX.tw = Tabs.Farm:AddLeftGroupbox("Auto Tower", "castle")
-QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best waits 30 minutes. Turns Auto Raid and Auto Boss off." })
+QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best is a fail (3 in a row = a long rest, set below). Turns Auto Raid and Auto Boss off." })
 Toggles.AutoTower:OnChanged(function()
 	if Toggles.AutoTower.Value then
 		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
@@ -2152,7 +2165,12 @@ Toggles.AutoTower:OnChanged(function()
 end)
 Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
 Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
-QX.towerFile = ("AnimeChampionsX/tower_next_%d.txt"):format(LP.UserId) -- os.time() before which no new run starts (every run is a new place, so memory is lost)
+QX.tw:AddDropdown("TowerRest", { Text = "Rest after 3 fails", Values = { "1 hour", "3 hours", "6 hours", "12 hours", "24 hours" }, Default = 3, Tooltip = "A run that does not beat your best floor is a fail. After 3 fails in a row the tower is left alone for this long, then it tries 3 more times. A new best resets the count." })
+QX.towerFile = ("AnimeChampionsX/tower_next_%d.txt"):format(LP.UserId) -- "<os.time() before which no new run starts> <fails in a row>" (every run is a new place, so memory is lost)
+function QX.towerState()
+	local a, b = (isfile(QX.towerFile) and readfile(QX.towerFile) or ""):match("^(%d+) ?(%d*)")
+	return tonumber(a) or 0, tonumber(b) or 0
+end
 task.spawn(function()
 	local g = bind()
 	local ev = g.N and g.N.Tower_Result
@@ -2163,7 +2181,7 @@ task.spawn(function()
 	waitReady()
 	local lastWhy
 	while alive do
-		if Toggles.AutoTower.Value then
+		if Toggles.AutoTower.Value or (QX.towerResult and game.PlaceId == RAID_PLACE) then -- the saved toggles of a new place can come back with Auto Tower off (priority had switched it), but a finished run must still be closed
 			local ok, err = xpcall(function()
 				local g = bind()
 				if not (g.N and g.N.Tower_Start) then return end
@@ -2174,17 +2192,25 @@ task.spawn(function()
 					local gems = 0
 					for _, it in r.rewards or {} do if it.itemId == "gems" then gems += it.amount end end
 					log("INFO tower result", "newBest", tostring(r.newBest), "gems", gems, "run", tostring(r.runId))
-					pcall(writefile, QX.towerFile, tostring(os.time() + (r.newBest and 60 or 1800)))
+					local _, fails = QX.towerState()
+					fails = r.newBest and 0 or fails + 1
+					local wait = r.newBest and 60 or 60
+					if fails >= 3 then
+						wait = (tonumber(tostring(Options.TowerRest.Value):match("^(%d+)")) or 6) * 3600
+						fails = 0
+						log("INFO tower failed 3 times in a row, resting", wait // 3600, "h")
+					end
+					pcall(writefile, QX.towerFile, ("%d %d"):format(os.time() + wait, fails))
 					setBit("raid", ("Tower: finished, +%d gems%s"):format(gems, r.newBest and " (new best)" or ""))
 					task.wait(4) -- rewards settle before leaving
 					g.N.MatchResults_SetVote:FireServer("lobby", 1)
 				elseif game.PlaceId == OVERWORLD_PLACE and not raidBusy then
-					local nextAt = tonumber(isfile(QX.towerFile) and readfile(QX.towerFile) or "") or 0
-					if os.time() < nextAt then setBit("raid", ("Tower: next run in %d min"):format(math.ceil((nextAt - os.time()) / 60))) return end
+					local nextAt = QX.towerState()
+					if os.time() < nextAt then setBit("raid", ("Tower: resting, next run in %d min"):format(math.ceil((nextAt - os.time()) / 60))) return end
 					local ok2, started, why = pcall(g.N.Tower_Start.InvokeServer, g.N.Tower_Start, "infinite")
 					log("INFO tower start", tostring(ok2), tostring(started), tostring(why))
 					if not (ok2 and started) then
-						pcall(writefile, QX.towerFile, tostring(os.time() + 600)) -- refused (locked, busy): do not hammer the remote
+						pcall(writefile, QX.towerFile, ("%d %d"):format(os.time() + 600, select(2, QX.towerState()))) -- refused (locked, busy): do not hammer the remote
 						if why ~= lastWhy then lastWhy = why log("ERROR tower refused", tostring(why)) end
 					else
 						setBit("raid", "Tower: climbing")
@@ -2195,6 +2221,31 @@ task.spawn(function()
 			if not ok then log("ERROR tower", err) task.wait(3) end
 		end
 		task.wait(3)
+	end
+end)
+
+-- ===== RESULTS WATCHDOG (every mode) =====
+-- Whatever ran (raid, boss, mission, tower), a results screen that is still open after a few minutes means its own handler missed it (seen 2026-12-05: a tower result
+-- stared at for 12 min because the saved toggles of the new place had Auto Tower off). The vote "lobby" is what Return sends; it is repeated every 30 s until the place
+-- changes, so a refused vote (cooldown, busy) is simply tried again. 90 s for the tower, 420 s for the rest (a raid's boss stage also shows a banner, then fights ~5 min).
+task.spawn(function()
+	waitReady()
+	local g = bind()
+	local at, warned
+	local function mark() at, warned = os.clock(), false end
+	if g.N and g.N.MatchResults_OutcomeBanner then g.N.MatchResults_OutcomeBanner.OnClientEvent:Connect(mark) end
+	if g.N and g.N.Tower_Result then g.N.Tower_Result.OnClientEvent:Connect(mark) end
+	local lastVote = 0
+	while alive do
+		if game.PlaceId == RAID_PLACE and at then
+			local age = os.clock() - at
+			if age > (QX.inTower and 90 or 420) and os.clock() - lastVote > 30 then
+				lastVote = os.clock()
+				if not warned then warned = true log("ERROR results screen stuck", math.floor(age), "s, returning to the overworld") end
+				pcall(g.N.MatchResults_SetVote.FireServer, g.N.MatchResults_SetVote, "lobby", 1)
+			end
+		end
+		task.wait(5)
 	end
 end)
 
@@ -3155,16 +3206,16 @@ end)
 -- list that is switched on and has work runs; the others are switched off. A fight, raid or mission in progress is never interrupted. It only flips the same toggles the player
 -- would, so every job keeps its own loop. A job with nothing to do (QX.idle[job] = os.clock() until which it rests) is skipped: Quest reports that, Boss rests while its gate is blocked.
 QX.idle = {}
-QX.JOBS = { raid = "Raid", boss = "Boss", quest = "Quest", farm = "Farm" }
-QX.JOBTOGGLE = { raid = "AutoRaid", boss = "AutoBoss", quest = "AutoQuest", farm = "AutoFarm" }
+QX.JOBS = { raid = "Raid", boss = "Boss", quest = "Quest", farm = "Farm", smart = "Smart Farm", tower = "Tower" }
+QX.JOBTOGGLE = { raid = "AutoRaid", boss = "AutoBoss", quest = "AutoQuest", farm = "AutoFarm", smart = "SmartFarm", tower = "AutoTower" }
 do -- own scope: the main chunk is at Luau's 200-local limit
 local pr = Tabs.Priority:AddLeftGroupbox("Auto Priority", "list-ordered")
 pr:AddToggle("AutoPriority", { Text = "Auto Priority", Default = false, Tooltip = "Runs the first job below that is on and has work. A fight, raid or mission in progress finishes first. While it is on it switches Auto Raid, Auto Boss, Auto Quest and Auto Farm for you." })
 local prOrderLabel = pr:AddLabel("", true)
-pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm" }, Default = 1, Tooltip = "Pick a job, then move it up or down. Top is taken first." })
+pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Default = 1, Tooltip = "Pick a job, then move it up or down. Top is taken first." })
 pr:AddButton("Move up", function() QX.prioMove(-1) end)
 pr:AddButton("Move down", function() QX.prioMove(1) end)
-pr:AddDropdown("PrioOn", { Text = "Jobs on", Values = { "Quest", "Boss", "Raid", "Farm" }, Multi = true, Default = { "Quest", "Raid", "Farm" }, Tooltip = "Jobs the list may run. Off jobs are skipped." })
+pr:AddDropdown("PrioOn", { Text = "Jobs on", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Multi = true, Default = { "Quest", "Raid", "Farm" }, Tooltip = "Jobs the list may run. Off jobs are skipped." })
 pr:AddInput("PrioOrder", { Text = "Order", Default = "quest,boss,raid,farm" })
 pcall(Options.PrioOrder.SetVisible, Options.PrioOrder, false) -- only here so the order is saved with the config
 local prStatus = pr:AddLabel("Now: off", true)
@@ -3173,7 +3224,7 @@ function QX.prioOrder() -- the saved order, repaired: unknown keys dropped, miss
 	for k in tostring(Options.PrioOrder.Value):gmatch("[^,]+") do
 		if QX.JOBS[k] and not seen[k] then seen[k] = true out[#out + 1] = k end
 	end
-	for _, k in { "quest", "boss", "raid", "farm" } do if not seen[k] then out[#out + 1] = k end end
+	for _, k in { "quest", "boss", "raid", "farm", "smart", "tower" } do if not seen[k] then out[#out + 1] = k end end
 	return out
 end
 function QX.prioLabel()
@@ -3229,14 +3280,14 @@ function QX.prioStep()
 				if not QX.capPrio then QX.capPrio = true log("INFO priority: raid cap reached, other jobs run for", w, "s") end
 			else QX.capPrio = nil end
 		end
+		if k == "tower" then idle = math.max(idle, now + (QX.towerState() - os.time())) end -- resting after 3 failed floors (Auto Tower)
 		if Options.PrioOn.Value[QX.JOBS[k]] and idle < now then pick = k break end
 	end
 	if not pick then prStatus:SetText("Now: nothing to do") return end
-	for _, k in { "raid", "boss", "quest", "farm" } do
-		local t = Toggles[QX.JOBTOGGLE[k]]
-		if k ~= pick and t.Value then t:SetValue(false) end
+	for k, tn in QX.JOBTOGGLE do
+		if k ~= pick and Toggles[tn].Value then Toggles[tn]:SetValue(false) end
 	end
-	for _, n in { "SmartFarm", "AutoSideQuest" } do if Toggles[n].Value then Toggles[n]:SetValue(false) end end
+	if Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
 	local t = Toggles[QX.JOBTOGGLE[pick]]
 	if not t.Value then
 		t:SetValue(true)
