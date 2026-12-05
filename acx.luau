@@ -306,6 +306,7 @@ local Tabs = {
 	Farm = Window:AddTab("Farm", "swords"),
 	Priority = Window:AddTab("Priority", "list-ordered"),
 	Raid = Window:AddTab("Raid", "castle"),
+	Shops = Window:AddTab("Shops", "shopping-cart"),
 	Summon = Window:AddTab("Summon", "sparkles"),
 	Teams = Window:AddTab("Teams", "users-round"),
 	Quests = Window:AddTab("Quests", "scroll"),
@@ -1394,8 +1395,8 @@ task.spawn(function()
 	end
 end)
 end
-makeShop("RaidMerchant", "Raid", "Raid Shop", "AutoBuyRaidShop", "RaidShopItems", "medals", "shop", "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first.")
-makeShop("TowerMerchant", "Raid", "Tower Shop", "AutoBuyTowerShop", "TowerShopItems", "coins", "towerShop", "Spends your Tower Coins on the items picked below, again and again, as soon as you can afford them.")
+makeShop("RaidMerchant", "Shops", "Raid Shop", "AutoBuyRaidShop", "RaidShopItems", "medals", "shop", "Spends your raid medals on the items picked below, again and again, as soon as you can afford them. Items with a weekly limit are bought first.")
+makeShop("TowerMerchant", "Shops", "Tower Shop", "AutoBuyTowerShop", "TowerShopItems", "coins", "towerShop", "Spends your Tower Coins on the items picked below, again and again, as soon as you can afford them.")
 
 -- ===== DISCORD WEBHOOK =====
 -- Posts an embed after every raid and boss, in the style of the Anime Adventures hub report: author line, "Victory - <title>", a stats line, Rewards/Drops from the
@@ -3221,6 +3222,13 @@ function QX.prioStep()
 	for _, k in QX.prioOrder() do
 		local idle = QX.idle[k] or 0
 		if k == "boss" then idle = math.max(idle, bossBlockedUntil) end
+		if k == "raid" then -- the 15 wins/hour cap (RaidRun.allowanceWait): while it is spent the raid job rests and the next job on the list runs
+			local okW, w = pcall(function() return require(game:GetService("ReplicatedStorage").Config.RaidRun).allowanceWait(bind().Data:get("RaidAllowance"), os.time()) end)
+			if okW and w > 0 then
+				idle = math.max(idle, now + w)
+				if not QX.capPrio then QX.capPrio = true log("INFO priority: raid cap reached, other jobs run for", w, "s") end
+			else QX.capPrio = nil end
+		end
 		if Options.PrioOn.Value[QX.JOBS[k]] and idle < now then pick = k break end
 	end
 	if not pick then prStatus:SetText("Now: nothing to do") return end
