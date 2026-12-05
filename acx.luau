@@ -1105,7 +1105,7 @@ end
 -- Wanted traits: the game's Auto-Reroll popup layout when the native window is on (rarity sections, All ticks), a plain multi list on the Obsidian fallback.
 if tr.AddTraitGrid then tr:AddTraitGrid("TraitWant", { Text = "Wanted traits" })
 else tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {} }) end
-tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0 })
+tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 0, Max = 5000, Rounding = 0, Tooltip = "0 = unlimited." })
 local traitCur = tr:AddLabel("", true)
 local function refreshTraitLists()
 	local g = bind()
@@ -1185,7 +1185,7 @@ local function traitStep()
 	local cur = c.traits and c.traits[slot]
 	if cur and wanted[cur] then traitStop("already has " .. g.TD.get(cur).displayName) return false end
 	if ((g.Data:get("Items") or {})[g.TD.REROLL_CURRENCY] or 0) < g.TD.REROLL_COST then traitStop("out of trait tokens") return false end
-	if traitRuns >= Options.TraitMax.Value then traitStop("hit the max rolls") return false end
+	if Options.TraitMax.Value > 0 and traitRuns >= Options.TraitMax.Value then traitStop("hit the max rolls") return false end
 	local ok, res = pcall(g.N.RerollChampionTrait.InvokeServer, g.N.RerollChampionTrait, uid, slot)
 	if not (ok and type(res) == "table" and res.success and res.traitId) then
 		local why = ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res)
@@ -1257,10 +1257,10 @@ end
 do -- scoped: the file is at Luau's 200-local limit
 local sr = Tabs.Units:AddRightGroupbox("Stat Reroll", "dices")
 QX.card(sr, "stat", { "AutoStat" }, { "Stat" }, function() return ("Stat rolls %d"):format(QX.stats.statRolls or 0) end)
-sr:AddToggle("AutoStat", { Text = "Auto Stat Reroll", Default = false, Tooltip = "Rerolls until every stat is at the wanted grade or better, then stops. Lock the stats you want to keep: an unlocked stat is rerolled even when it is good." })
+sr:AddToggle("AutoStat", { Text = "Auto Stat Reroll", Default = false, Tooltip = "Stops once every stat hits the wanted grade. Lock the stats you want to keep." })
 local statUid = {} -- dropdown label -> champion uid (Obsidian fallback only)
 if sr.AddChampionPicker then -- the game's own champion popup; its value is the champion uid
-	sr:AddChampionPicker("StatUnit", { Text = "Champion", Tooltip = "The champion to reroll. Tap its card to change it.", Subtitle = "Select a champion to reroll",
+	sr:AddChampionPicker("StatUnit", { Text = "Champion", Subtitle = "Select a champion to reroll",
 		GetChampion = function(uid)
 			local g = bind()
 			return g.Data and (g.Data:get("Champions") or {})[uid]
@@ -1275,9 +1275,9 @@ if sr.AddChampionPicker then -- the game's own champion popup; its value is the 
 else
 	sr:AddDropdown("StatUnit", { Text = "Champion", Values = {}, Searchable = true })
 end
-sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Locked stats keep their grade. Lock up to 2. Stat Locks per roll: 1 lock = 1, 2 locks = 3." })
-sr:AddDropdown("StatGrade", { Text = "Wanted grade", Values = { "B", "A", "S", "SS", "SSS" }, Default = 3, Tooltip = "Stops when every stat is at this grade or better. SS and SSS need a 3-star champion." })
-sr:AddSlider("StatMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0 })
+sr:AddDropdown("StatLock", { Text = "Locked stats", Values = { "Strength", "Spirit", "Vitality" }, Multi = true, Default = {}, Tooltip = "Up to 2. 1 lock costs 1 Stat Lock per roll, 2 cost 3." })
+sr:AddDropdown("StatGrade", { Text = "Wanted grade", Values = { "B", "A", "S", "SS", "SSS" }, Default = 3, Tooltip = "SS and SSS need 3 stars." })
+sr:AddSlider("StatMax", { Text = "Max rolls per run", Default = 100, Min = 0, Max = 5000, Rounding = 0, Tooltip = "0 = unlimited." })
 local statCur = sr:AddLabel("", true)
 local function refreshStatUnit()
 	local g = bind()
@@ -1346,7 +1346,7 @@ local function statStep()
 	for item, n in g.SR.getRerollCost(#locks) do
 		if (items[item] or 0) < n then statStop("out of " .. g.ID.get(item).displayName .. "s") return false end
 	end
-	if statRuns >= Options.StatMax.Value then statStop("hit the max rolls") return false end
+	if Options.StatMax.Value > 0 and statRuns >= Options.StatMax.Value then statStop("hit the max rolls") return false end
 	local ok, res = pcall(g.N.RerollChampionStats.InvokeServer, g.N.RerollChampionStats, uid, locks)
 	if not (ok and type(res) == "table" and res.success and res.statRolls) then
 		local why = ok and (type(res) == "table" and tostring(res.reason) or tostring(res)) or tostring(res)
