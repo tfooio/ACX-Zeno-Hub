@@ -335,6 +335,31 @@ return function(env)
 				self:_fire()
 			end
 			local tilesCard, tilesOrder
+			local pickCard, pickFrame
+			if not iconMode then
+				pickCard = K.Card(scope, { Name = "Options", variant = "empty", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), Visible = false })
+				pickCard.Parent = box._parent
+			end
+			local function setPick(e)
+				open:set(e)
+				pickCard.Visible = e
+				if pickFrame then pickFrame:Destroy() pickFrame = nil end
+				if not e then return end
+				pickCard.Size = UDim2.new(1, 0, 0, math.min(#values, 7) * 40 + 16)
+				pickFrame = Instance.new("ScrollingFrame")
+				pickFrame.Name = "Options" pickFrame.BackgroundTransparency = 1 pickFrame.BorderSizePixel = 0
+				pickFrame.ScrollBarThickness = 4 pickFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y pickFrame.CanvasSize = UDim2.new()
+				pickFrame.Position = UDim2.fromOffset(12, 8) pickFrame.Size = UDim2.new(1, -24, 1, -16)
+				local ll = Instance.new("UIListLayout") ll.Padding = UDim.new(0, 4) ll.Parent = pickFrame
+				for i, v in values do
+					local r = Instance.new("TextButton")
+					r.Text = "" r.BackgroundTransparency = 1 r.Size = UDim2.new(1, -8, 0, 36) r.LayoutOrder = i
+					KLabel(scope, { Name = "Name", role = "body", size = 20, text = tc((v == o.Value and "> " or "") .. ((cfg.Labels and cfg.Labels[v]) or v)), no_translate = true, Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(1, -16, 1, 0), TextXAlignment = Enum.TextXAlignment.Left }).Parent = r
+					r.Activated:Connect(function() o:SetValue(v) setPick(false) end)
+					r.Parent = pickFrame
+				end
+				pickFrame.Parent = pickCard
+			end
 			function build()
 				holder:ClearAllChildren()
 				if iconMode then
@@ -373,30 +398,20 @@ return function(env)
 				end
 				local opts = {}
 				for _, v in values do table.insert(opts, { value = v, label = tc(v), no_translate = true }) end
+				if #opts > 8 then -- the game's popup list is as tall as every option and its rows cannot be clicked past the window; long lists (raid tiers) open as a scrolling card under the row instead, like the multi dropdown
+					local btn = K.Button(scope, {
+						Name = "Pick", size_variant = "small", label_text = shownName, label_no_translate = true, reactive_theme = K.ButtonThemes.getReactive(scope, "dark_grey"),
+						AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
+						on_activate = function() setPick(not pickCard.Visible) end,
+					})
+					btn.Parent = holder
+					paintSel()
+					return
+				end
 				local dd = K.Dropdown(scope, {
 					Name = "Choice", options = opts, value = state, on_change = function(v) o:SetValue(v) end, is_open_output = open,
 					AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -20, 0.5, 0), Size = UDim2.fromOffset(280, 44),
 				})
-				-- The game's list draws every option (44 px each) and runs off the window, so the lower rows of a long list (the raid tiers) cannot be reached.
-				-- Same look, but past 7 rows the option buttons move into a scrolling frame inside the list and the list stops at 7 rows tall.
-				if #opts > 7 then
-					local okS, errS = pcall(function()
-						local list = dd:FindFirstChild("List")
-						local pad = list:FindFirstChildOfClass("UIPadding")
-						local gap = pad and pad.PaddingTop.Offset or 4
-						local sf = Instance.new("ScrollingFrame")
-						sf.Name = "Scroll" sf.BackgroundTransparency = 1 sf.BorderSizePixel = 0 sf.Size = UDim2.fromScale(1, 1)
-						sf.ScrollBarThickness = 4 sf.AutomaticCanvasSize = Enum.AutomaticSize.Y sf.CanvasSize = UDim2.new() sf.ZIndex = 11
-						local layout = list:FindFirstChildOfClass("UIListLayout")
-						for _, c in list:GetChildren() do
-							if c:IsA("GuiObject") and c.LayoutOrder > 0 then c.Parent = sf end
-						end
-						layout.Parent = sf
-						list.Size = UDim2.new(1, 0, 0, 7 * 44 + gap * 2)
-						sf.Parent = list
-					end)
-					if not okS then warn("native_ui: scrolling dropdown list failed: " .. tostring(errS)) end
-				end
 				dd.Parent = holder
 			end
 		else

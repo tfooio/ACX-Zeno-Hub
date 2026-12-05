@@ -429,12 +429,12 @@ main:AddToggle("AutoFarm", {
 	Default = false,
 	Callback = function(on) if not on then setStatus("Auto Farm: off") end end,
 })
-main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1, Tooltip = "Which pack to fight first. Biggest Group = the pack with the most enemies." })
+main:AddDropdown("Priority", { Text = "Target Priority", Values = PRIORITIES, Default = 1 })
 -- emblems and names read from ReplicatedStorage.Config.OverworldMode.Worlds.<id> (emblemImage, displayName) on 2026-12-03
-main:AddDropdown("FarmWorld", { Text = "World", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1, Tooltip = "Auto Farm travels here and farms. Only plain Auto Farm uses it: Smart Farm, Auto Quest and the other jobs pick their own world." })
-main:AddDropdown("FarmEnemies", { Text = "Enemies", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Fight packs with these enemies first, the rest only when none is around. The list fills with the enemies seen in the world you are in." })
-main:AddToggle("UseAbilities", { Text = "Use Abilities", Tooltip = "Fires every champion ability the moment it is ready.", Default = true })
-main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Tooltip = "Jumps next to a pack that is too far away to be ordered.", Default = true })
+main:AddDropdown("FarmWorld", { Text = "World", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "Current World", "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
+main:AddDropdown("FarmEnemies", { Text = "Enemies", Values = {}, Multi = true, Searchable = true, Default = {} })
+main:AddToggle("UseAbilities", { Text = "Use Abilities", Default = true })
+main:AddToggle("TeleportToEnemies", { Text = "Teleport To Enemies", Default = true })
 
 local OVERWORLD_PLACE = 78266264678775 -- hub + Blue Planet; boss and stage fights run in other place instances
 local G = {} -- the game's own modules, each bound on its own (a wrong path logs once and only disables what needs it)
@@ -730,8 +730,8 @@ task.spawn(function() -- pity counts of the selected banner, from the game's own
 		elseif lastErr ~= text then lastErr = text log("ERROR pity label", text) end
 	end
 end)
-sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2, Tooltip = "Max = the most your account can pull at once, read from the game (grows with merchant upgrades)." })
-sm:AddDropdown("SummonBooster", { Text = "Luck booster", Tooltip = "Used on 10-pulls only (the game ignores it above 10), one booster per summon.", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
+sm:AddDropdown("SummonCount", { Text = "Pulls per summon", Values = { "1", "10", "Max" }, Default = 2 })
+sm:AddDropdown("SummonBooster", { Text = "Luck booster", Values = { "None", "luck_booster", "super_luck_booster", "ultra_luck_booster" }, Default = 1 })
 sm:AddSlider("GemReserve", { Text = "Keep at least (gems)", Default = 5000, Min = 0, Max = 100000, Rounding = 0 })
 sm:AddButton("Reset spent counter", function()
 	spent = 0
@@ -872,9 +872,9 @@ end)
 local fd = Tabs.Units:AddLeftGroupbox("Auto Feed Fruit", "apple")
 QX.card(fd, "feed", { "AutoFeed" }, { "Fed" }, function() return ("Fed %d times"):format(QX.stats.fed or 0) end)
 fd:AddToggle("AutoFeed", { Text = "Auto Feed Fruit", Default = false, Tooltip = "Feeds fruit to the champions below until they reach the level cap. Uses only as many fruit as it takes; secret fruit is never used." })
-fd:AddDropdown("FeedCap", { Text = "Feed up to", Values = { "Soft cap", "Hard cap" }, Default = 1, Tooltip = "Soft cap: 10 levels per world you have reached. Hard cap: 10 more. Kills past the soft cap give less XP, fruit does not." })
-fd:AddDropdown("FeedUnits", { Text = "Champions", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Pick the champions to level. Nothing is fed until you pick at least one." })
-fd:AddDropdown("FeedFruit", { Text = "Fruit to use", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Leave empty to use every world fruit you own." })
+fd:AddDropdown("FeedCap", { Text = "Feed up to", Values = { "Soft cap", "Hard cap" }, Default = 1 })
+fd:AddDropdown("FeedUnits", { Text = "Champions", Values = {}, Multi = true, Searchable = true, Default = {} })
+fd:AddDropdown("FeedFruit", { Text = "Fruit to use", Values = {}, Multi = true, Searchable = true, Default = {} })
 local feedUid, feedFruitId = {}, {} -- dropdown label -> champion uid / fruit id
 local function refreshFeedLists()
 	local g = bind()
@@ -1010,7 +1010,7 @@ end)
 local su = Tabs.Units:AddRightGroupbox("Auto Star-Up", "star")
 QX.card(su, "star", { "AutoStarUp" }, { "Star-up" }, function() return ("Star-ups %d"):format(QX.stats.starUps or 0) end)
 su:AddToggle("AutoStarUp", { Text = "Auto Star-Up", Default = false, Tooltip = "Fuses duplicate champions into a star (+25% stats each, max 2 stars). The copies are used up. Needs the Ascension Machine." })
-su:AddDropdown("StarUpWho", { Text = "Champions", Values = { "Team only", "All champions" }, Default = 1, Tooltip = "Team only: stars go to the champions you have equipped. All: any champion with enough copies, team first." })
+su:AddDropdown("StarUpWho", { Text = "Champions", Values = { "Team only", "All champions" }, Default = 1 })
 local starBlockedUntil = {}
 local function starUpStep(uids)
 	if game.PlaceId ~= OVERWORLD_PLACE then return false end
@@ -1085,7 +1085,7 @@ if tr.AddChampionPicker then -- the game's own champion popup; its value is the 
 		return ("%s%s"):format(ok and d and d.displayName or c.id, (c.stars or 0) > 0 and (" (%d Stars)"):format(c.stars) or "")
 	end })
 else
-	tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true, Tooltip = "The champion to reroll." })
+	tr:AddDropdown("TraitUnit", { Text = "Champion", Values = {}, Searchable = true })
 end
 if tr.AddSlotPicker then -- two tiles that show what each slot holds now
 	tr:AddSlotPicker("TraitSlot", { Text = "Slot", Tooltip = "Pick the trait slot to reroll. Slot 2 unlocks at 2 stars.", Describe = function(slot)
@@ -1099,12 +1099,12 @@ if tr.AddSlotPicker then -- two tiles that show what each slot holds now
 		return { name = d and d.displayName or "Empty", icon = d and type(d.icon) == "string" and d.icon or nil }
 	end })
 else
-	tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1, Tooltip = "Slot 2 needs 2 stars." })
+	tr:AddDropdown("TraitSlot", { Text = "Slot", Values = { "Slot 1", "Slot 2" }, Default = 1 })
 end
 -- Wanted traits: the game's Auto-Reroll popup layout when the native window is on (rarity sections, All ticks), a plain multi list on the Obsidian fallback.
 if tr.AddTraitGrid then tr:AddTraitGrid("TraitWant", { Text = "Wanted traits" })
-else tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {}, Tooltip = "Stops on any of these. Nothing is rolled until you pick at least one." }) end
-tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0, Tooltip = "Stops after this many rolls so a bad streak cannot drain your tokens. Each roll costs 1 trait token." })
+else tr:AddDropdown("TraitWant", { Text = "Wanted traits", Values = {}, Multi = true, Searchable = true, Default = {} }) end
+tr:AddSlider("TraitMax", { Text = "Max rolls per run", Default = 100, Min = 1, Max = 5000, Rounding = 0 })
 local traitCur = tr:AddLabel("", true)
 local function refreshTraitLists()
 	local g = bind()
@@ -1269,7 +1269,7 @@ local cardOrder = {}
 if isfile(cardFile) then for id in readfile(cardFile):gmatch("[^,]+") do cardOrder[#cardOrder + 1] = id end end
 
 local rd = Tabs.Raid:AddLeftGroupbox("Raid Cards", "castle")
-rd:AddToggle("AutoCards", { Text = "Auto Pick Raid Cards", Tooltip = "Votes for the best offered card by the priority list on the right, then readies the next stage.", Default = true })
+rd:AddToggle("AutoCards", { Text = "Auto Pick Raid Cards", Default = true })
 local cardBox = Tabs.Raid:AddRightGroupbox("Card Priority", "list-ordered")
 cardBox:AddLabel("Top card is taken first. If none of the offered cards is listed, the first offered card is used.", true)
 rankList(Library, cardBox, "CardPriorityList", {
@@ -1343,7 +1343,7 @@ end
 local shopBox = Tabs[tab]:AddLeftGroupbox(title, "shopping-cart")
 QX.card(shopBox, statKey, { toggleId }, {}, function() return ("Bought %d times"):format(QX.stats[statKey .. "Buys"] or 0) end)
 shopBox:AddToggle(toggleId, { Text = "Auto Buy " .. title, Default = false, Tooltip = tip })
-shopBox:AddDropdown(itemsId, { Text = "Items to buy", Values = shopValues, Multi = true, Default = {}, Tooltip = "Nothing is bought until you pick at least one item." })
+shopBox:AddDropdown(itemsId, { Text = "Items to buy", Values = shopValues, Multi = true, Default = {} })
 local shopBlocked = {} -- item id -> os.clock() until which a refused offer is left alone (never hammer the server)
 task.spawn(function()
 	while alive do
@@ -1404,7 +1404,7 @@ makeShop("TowerMerchant", "Shops", "Tower Shop", "AutoBuyTowerShop", "TowerShopI
 -- AwardDrops remote, Balances, footer. The URL is typed by the player into the box below and is saved only in the per-account settings in the executor workspace;
 -- it is never part of the script. Needs the executor's request(); only discord.com / discordapp.com webhook URLs (or http://127.0.0.1 for testing) are accepted.
 local wh = Tabs.Discord:AddLeftGroupbox("Webhook", "message-square")
-wh:AddToggle("WebhookOn", { Text = "Send results to Discord", Default = false, Tooltip = "Posts a report after every raid and boss to the webhook below." })
+wh:AddToggle("WebhookOn", { Text = "Send results to Discord", Default = false })
 wh:AddInput("WebhookUrl", { Text = "Webhook URL", Default = "", Placeholder = "https://discord.com/api/webhooks/...", Finished = true })
 local function validWebhook(url)
 	return type(url) == "string" and (url:match("^https://[%w%.]*discord%.com/api/webhooks/%d+/[%w_%-]+") ~= nil
@@ -1519,8 +1519,8 @@ end)
 -- (ClientBannerService.order_reveal_results); rarity, class and element come from CharacterDefs, the display name of a rarity from RarityConfig ("Secret" shows as "Cosmic").
 -- UNVERIFIED live: the extra fields of championData (stat_rolls, traits); they are shown only when present. Embeds are batched (10 per message, 1.2 s apart) so a fast Auto Summon cannot trip Discord's rate limit.
 local sw = Tabs.Discord:AddRightGroupbox("Summon alerts", "sparkles")
-sw:AddToggle("SummonWebhook", { Text = "Send summons to Discord", Default = false, Tooltip = "Posts each champion you summon in the rarities below, with its details. Shinies of those rarities are marked with a star." })
-sw:AddDropdown("SummonWebhookRarities", { Text = "Rarities", Values = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Cosmic" }, Multi = true, Default = {}, Tooltip = "Cosmic is the game's Secret rarity." })
+sw:AddToggle("SummonWebhook", { Text = "Send summons to Discord", Default = false })
+sw:AddDropdown("SummonWebhookRarities", { Text = "Rarities", Values = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Cosmic" }, Multi = true, Default = {} })
 Options.SummonWebhookRarities:SetValue({ Legendary = true, Mythic = true, Cosmic = true })
 local RARITY_COLOR = { Common = 0x95A5A6, Rare = 0x3498DB, Epic = 0x9B59B6, Legendary = 0xF1C40F, Mythic = 0xE74C3C, Cosmic = 0x00E5FF }
 local summonQueue = {}
@@ -1634,7 +1634,7 @@ end
 local ab = Tabs.Raid:AddLeftGroupbox("Auto Raid", "castle")
 QX.card(ab, "raid", { "AutoRaid" }, { "Raid" }, function() return ("Runs %d"):format(QX.stats.raids or 0) end)
 ab:AddToggle("OpenBigChest", { Text = "Open big chest", Default = false, Tooltip = "Also opens the big chest at the end of a raid with a raid key. The daily free big chest is always opened." })
-ab:AddToggle("AutoRaid", { Text = "Auto Raid", Tooltip = "Warps to the raid pad, starts the chosen raid, plays it with Auto Farm and the card list, opens the chest, returns, repeats.", Default = false })
+ab:AddToggle("AutoRaid", { Text = "Auto Raid", Default = false })
 -- every raid the game has (RaidRun.getBaseIds), shown by name; the daily offer decides which of them are open today
 local RAID_NAMES, RAID_ID = {}, {}
 local okRaids, baseIds = pcall(function() return require(game:GetService("ReplicatedStorage").Config.RaidRun).getBaseIds() end)
@@ -1643,7 +1643,7 @@ for _, id in okRaids and baseIds or { "marines", "curse_city" } do
 	RAID_NAMES[#RAID_NAMES + 1] = name
 	RAID_ID[name] = id
 end
-ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = table.move({ "All offered" }, 1, 1, #RAID_NAMES + 1, table.clone(RAID_NAMES)), Default = 1, Tooltip = "All offered: plays each raid on offer today in turn (two are open at a time)." })
+ab:AddDropdown("RaidChoice", { Text = "Raid", Icons = NATIVE and { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } or nil, Values = table.move({ "All offered" }, 1, 1, #RAID_NAMES + 1, table.clone(RAID_NAMES)), Default = 1 })
 -- the raids on offer today (RaidRun.offeredPairs(day), the call the offer screen makes); All offered alternates between them
 function QX.raidWant()
 	if Options.RaidChoice.Value ~= "All offered" then return RAID_ID[Options.RaidChoice.Value] or "marines" end
@@ -1655,12 +1655,11 @@ function QX.raidWant()
 	QX.raidRot = (QX.raidRot or 0) % #ids + 1
 	return ids[QX.raidRot]
 end
-ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1, Tooltip = "Retry votes for another run on the results screen (no trip to Champion City). Return goes back to the hub and starts a fresh raid from there. Either way it loops until you turn Auto Raid off." })
+ab:AddDropdown("RaidAfter", { Text = "After each raid", Values = { "Retry", "Return" }, Default = 1 })
 -- Tiers 1-10 are listed, locked ones marked. The game has no top tier (enemy level +5 per tier), but rewards stop growing at tier 5 and the full chest
 -- starts at tier 7 (RaidRun.lastGrowthTier / FULL_CHEST_TIER), so 10 is plenty. A locked pick plays the highest open tier. "Highest" = newest open tier.
 local AUTO_TIER = "Best I can clear"
-ab:AddDropdown("RaidTier", { Text = "Tier", Values = { "Highest", AUTO_TIER, "1 (open)", "2 (locked)", "3 (locked)", "4 (locked)", "5 (locked)", "6 (locked)", "7 (locked)", "8 (locked)", "9 (locked)", "10 (locked)" }, Default = 3,
-	Tooltip = "Clearing a tier opens the next one. Locked tiers cannot be started; the highest open tier is played instead. Highest = the newest open tier. Best I can clear = starts at the newest open tier, drops one tier after a defeat, and tries one higher after 2 wins in a row." })
+ab:AddDropdown("RaidTier", { Text = "Tier", Values = { "Highest", AUTO_TIER, "1 (open)", "2 (locked)", "3 (locked)", "4 (locked)", "5 (locked)", "6 (locked)", "7 (locked)", "8 (locked)", "9 (locked)", "10 (locked)" }, Default = 3 })
 -- "Best I can clear" state lives in a file because the hub reloads in every new place: "<tier to play next> <wins in a row> <tier of the run in progress>"
 local autoFile = ROOT .. "/raid_auto_" .. LP.UserId .. ".txt"
 local function autoLoad()
@@ -2000,8 +1999,8 @@ end)
 -- goes back to the overworld (a retry vote was tried and refused: "retry did not start a new fight"). The chest must be claimed before leaving. ClientHubWarpService.Warp("WorldBoss") moves us next to the gate (Gilbert: 217 -> 66 studs).
 local bs = Tabs.Farm:AddLeftGroupbox("Auto Boss Farm", "skull")
 QX.card(bs, "boss", { "AutoBoss" }, { "Boss" }, function() return ("Wins %d | Losses %d"):format(QX.stats.bossWon or 0, QX.stats.bossLost or 0) end)
-bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false, Tooltip = "Fights the chosen boss again and again for its gold and fruit. The boss must be cleared once already. Turns Auto Raid off." })
-bs:AddDropdown("BossWorld", { Text = "Boss", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2, Tooltip = "Repeat clears drop the next world's fruit: Pirate gives Elemental Fruit, Ninja gives City Fruit." })
+bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false })
+bs:AddDropdown("BossWorld", { Text = "Boss", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2 })
 local bossHold = false -- true while Auto Boss owns the character in the overworld: the farm must not pull us off the gate between steps (it did after every Return)
 Toggles.AutoBoss:OnChanged(function()
 	if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
@@ -2168,7 +2167,7 @@ Toggles.AutoTower:OnChanged(function()
 end)
 Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
 Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
-QX.tw:AddDropdown("TowerRest", { Text = "Rest after 3 fails", Values = { "1 hour", "3 hours", "6 hours", "12 hours", "24 hours" }, Default = 3, Tooltip = "A run that does not beat your best floor is a fail. After 3 fails in a row the tower is left alone for this long, then it tries 3 more times. A new best resets the count." })
+QX.tw:AddDropdown("TowerRest", { Text = "Rest after 3 fails", Values = { "1 hour", "3 hours", "6 hours", "12 hours", "24 hours" }, Default = 3 })
 QX.towerFile = ("AnimeChampionsX/tower_next_%d.txt"):format(LP.UserId) -- "<os.time() before which no new run starts> <fails in a row>" (every run is a new place, so memory is lost)
 function QX.towerState()
 	local a, b = (isfile(QX.towerFile) and readfile(QX.towerFile) or ""):match("^(%d+) ?(%d*)")
@@ -2301,8 +2300,8 @@ end
 local sf = Tabs.Farm:AddLeftGroupbox("Smart Farm", "gem")
 QX.card(sf, "smart", { "SmartFarm" }, { "Smart Farm" })
 sf:AddToggle("SmartFarm", { Text = "Smart Farm", Default = false, Tooltip = "Tests every world you can enter (about 75 s each, once every 12 h), then farms the best one for the goal below with Auto Farm. Lowest HP first. Turns Auto Raid, Auto Boss and the quest toggles off." })
-sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Unit XP", "Evo item" }, Default = 1, Tooltip = "Gems / Gold: the world that pays the most per minute for you. Unit XP: the world where your team levels fastest (kills pay only a quarter past your level cap, so it is slow there). Evo item: farms the item chosen below." })
-sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1, Tooltip = "Ki Shard: a 0.1% drop on Blue Planet kills, so it farms Blue Planet. Shattered Earring: the Spirit User in Curse City gives 1-2 in its chest every 5 min, so it farms City and fights it each time it is back. Used when the goal is Evo item." })
+sf:AddDropdown("SmartGoal", { Text = "Goal", Values = { "Gems", "Gold", "Unit XP", "Evo item" }, Default = 1 })
+sf:AddDropdown("SmartEvo", { Text = "Evo item", Values = { "Ki Shard (Goku)", "Shattered Earring (Sorcerer)" }, Default = 1 })
 local smartRetest = false
 local function evoTarget() -- "ki_shard" | "shattered_earring" | nil
 	if not (Toggles.SmartFarm.Value and Options.SmartGoal.Value == "Evo item") then return nil end
@@ -3215,10 +3214,10 @@ do -- own scope: the main chunk is at Luau's 200-local limit
 local pr = Tabs.Priority:AddLeftGroupbox("Auto Priority", "list-ordered")
 pr:AddToggle("AutoPriority", { Text = "Auto Priority", Default = false, Tooltip = "Runs the first job below that is on and has work. A fight, raid or mission in progress finishes first. While it is on it switches Auto Raid, Auto Boss, Auto Quest and Auto Farm for you." })
 local prOrderLabel = pr:AddLabel("", true)
-pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Default = 1, Tooltip = "Pick a job, then move it up or down. Top is taken first." })
+pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Default = 1 })
 pr:AddButton("Move up", function() QX.prioMove(-1) end)
 pr:AddButton("Move down", function() QX.prioMove(1) end)
-pr:AddDropdown("PrioOn", { Text = "Jobs on", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Multi = true, Default = { "Quest", "Raid", "Farm" }, Tooltip = "Jobs the list may run. Off jobs are skipped." })
+pr:AddDropdown("PrioOn", { Text = "Jobs on", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Multi = true, Default = { "Quest", "Raid", "Farm" } })
 pr:AddInput("PrioOrder", { Text = "Order", Default = "quest,boss,raid,farm" })
 pcall(Options.PrioOrder.SetVisible, Options.PrioOrder, false) -- only here so the order is saved with the config
 local prStatus = pr:AddLabel("Now: off", true)
@@ -3400,12 +3399,12 @@ local function scenario()
 end
 
 local tm = Tabs.Teams:AddLeftGroupbox("Auto Teams", "users")
-tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false, Tooltip = "Equips the team you set for what the hub is doing (map, boss, raid). The game only accepts a team change between fights, so it swaps when a job starts or the map changes." })
+tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false })
 local mapIcons = { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } -- tiles instead of a pop-up list: a list opened near the bottom ran past the window and could not be clicked (owner 2026-12-04)
 for _, w in worlds do mapIcons[QX.WL[w]] = QX.WI[w] end
 mapIcons["A class is banned"] = "rbxassetid://72385716590284" -- the game's Vanguard class icon (Theme.Asset.class_icon.Vanguard), crossed out by the tile
-tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1, Tooltip = "What the hub is doing. Pick a mode, then a map, then fill the slots." })
-tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Crossed = { ["A class is banned"] = true }, Tooltip = "'Any' is used for every map or raid that has no team of its own. A situation with no team keeps whatever is equipped. 'A class is banned' is used when a raid refuses your team (No Vanguards)." })
+tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1 })
+tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Crossed = { ["A class is banned"] = true } })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
 pcall(function() slotMax = require(game:GetService("ReplicatedStorage").Config.EquipSlotsConfig).MAX_SLOTS end)
@@ -3504,7 +3503,7 @@ end)
 -- not unlocked yet and its world is open (the previous boss is cleared). Call: Network.UnlockBanner:InvokeServer(bannerId), bannerId = the world id
 -- ("pirate", "ninja", ...) from the stand's BannerId attribute (SummonStand.bannerIdOf). We stand next to the stand first, like the player does.
 -- Runs only while Auto Raid and Auto Boss are off, because all three move the character.
-sm:AddToggle("AutoUnlockBanners", { Text = "Auto Unlock Banners", Default = true, Tooltip = "Visits each world's summon spot and unlocks its banner. It is free. Runs only while Auto Raid and Auto Boss are off." })
+sm:AddToggle("AutoUnlockBanners", { Text = "Auto Unlock Banners", Default = true })
 local BANNER_WORLDS = { "alien", "pirate", "ninja", "city", "ant" }
 local bannerBlockedUntil = {}
 local function findStand(g, id)
@@ -3578,8 +3577,8 @@ local misc = Tabs.Misc:AddLeftGroupbox("Utility", "wrench")
 -- after a rejoin. Optional "Turn off 3D rendering" draws nothing at all (black screen). FPS cap uses the executor's setfpscap (0 = unlimited).
 local pf = Tabs.Misc:AddLeftGroupbox("Performance", "gauge")
 pf:AddToggle("PerfMode", { Text = "Performance Mode", Default = false, Tooltip = "Flat colours, no effects, no decorations, other models as coloured blocks. Removed objects return after a rejoin." })
-pf:AddToggle("PerfNo3D", { Text = "Turn off 3D rendering", Default = false, Tooltip = "Black screen. The game keeps running; this saves the most." })
-pf:AddSlider("FpsCap", { Text = "FPS cap (0 = unlimited)", Default = 0, Min = 0, Max = 240, Rounding = 0, Tooltip = "Limits the frame rate. 0 removes the limit." })
+pf:AddToggle("PerfNo3D", { Text = "Turn off 3D rendering", Default = false })
+pf:AddSlider("FpsCap", { Text = "FPS cap (0 = unlimited)", Default = 0, Min = 0, Max = 240, Rounding = 0 })
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local function applyFps()
@@ -3932,7 +3931,6 @@ end
 if not NATIVE then -- the game's own window has no opacity setting
 set:AddSlider("UiOpacity", {
 	Text = "UI Opacity", Default = 100, Min = 20, Max = 100, Rounding = 0, Suffix = "%",
-	Tooltip = "Fades the window so you can see the game through it. Text stays solid.",
 	Callback = function(v) applyOpacity(v / 100) end,
 })
 task.delay(2, function() applyOpacity(Options.UiOpacity.Value / 100) end) -- after the saved config has loaded
