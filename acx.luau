@@ -1848,13 +1848,15 @@ local function raidTierNumber(opened)
 	return n
 end
 -- after a result: the tier to play next. Win on the newest open tier -> the tier it opens; 2 wins in a row on a lower tier -> one higher; defeat -> one lower.
-local function autoAfterResult(won, opened)
+local function autoAfterResult(won, opened, party)
 	local t, w, r = autoLoad()
 	if r < 1 then r = math.max(1, math.min(t > 0 and t or opened, opened)) end
 	local nextTier
 	if won then
 		w += 1
-		if r >= opened or w >= 2 then nextTier, w = r + 1, 0 else nextTier = r end
+		-- party: the room was played at the tier everyone has open, so a win there is a win on the newest open tier. The member's win has already opened the next one by now (opened = r + 1),
+		-- which the solo rule would read as "a lower tier" and ask for a second win first (seen 2026-12-05: every tier took 2 wins).
+		if r >= opened or w >= 2 or party then nextTier, w = r + 1, 0 else nextTier = r end
 	else
 		nextTier, w = math.max(1, r - 1), 0
 	end
@@ -2530,12 +2532,12 @@ task.spawn(function()
 								log("ERROR raid retry still refused after 45 s, returning instead")
 							end
 							RV.lastAt = os.clock()
-							g.N.MatchResults_SetVote:FireServer(RV.vote, 1)
+							if RV.logged ~= RV.vote then RV.logged = RV.vote log("INFO vote sent", RV.vote) end g.N.MatchResults_SetVote:FireServer(RV.vote, 1)
 						end
 						return
 					end
 					overSeen = true
-					RV.at = os.time() -- party members only follow a host decision made after this moment
+					RV.logged = nil RV.at = os.time() -- party members only follow a host decision made after this moment
 					-- raid over (won or lost) -> chest, count, leave. The run chest does not exist yet when the verdict arrives (live 2026-11-30: 0 chests at the banner,
 					-- spawned ~4 s later, and a vote sent before it skipped it), so claim the moment it appears, then leave at once.
 					local chestDeadline = os.clock() + 12
@@ -2556,7 +2558,7 @@ task.spawn(function()
 					reportRun("Raid", (Options.RaidChoice.Value or "Raid") .. " (Tier " .. playedTier .. ")", stageText, lastOutcome == "victory" and true or (lastOutcome == "defeat" and false or nil))
 					local nextTier = playedTier
 					if autoMode and lastOutcome then
-						nextTier = autoAfterResult(lastOutcome == "victory", opened)
+						nextTier = autoAfterResult(lastOutcome == "victory", opened, Toggles.PartyFarm.Value)
 						log("INFO raid auto tier: played", playedTier, lastOutcome, "-> next", nextTier)
 					end
 					lastOutcome = nil
@@ -2566,7 +2568,7 @@ task.spawn(function()
 					RV.vote = (Options.RaidAfter.Value == "Retry" and nextTier == playedTier and (not Toggles.AutoPriority.Value or QX.raidLeft() > 0)) and "retry" or "lobby" -- under Auto Priority: retry while the hourly cap has room, then return so the job list is looked at again
 					if Toggles.PartyFarm.Value then RV.vote = QX.partyDecide(RV.vote) end -- host: also needs the partner's cap and presence, then tells the member; member: nil until the host has decided
 					RV.since, RV.lastAt = os.clock(), os.clock()
-					if RV.vote then g.N.MatchResults_SetVote:FireServer(RV.vote, 1) end -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
+					if RV.vote then if RV.logged ~= RV.vote then RV.logged = RV.vote log("INFO vote sent", RV.vote) end g.N.MatchResults_SetVote:FireServer(RV.vote, 1) end -- retry: what the results screen's Retry sends (recorded); lobby: what Return sends
 					log("INFO raid over handled", "chest + vote sent")
 					if Toggles.PartyFarm.Value then log("INFO party run done", tostring(RV.vote)) end
 					task.wait(1) -- overSeen keeps this results screen from being handled twice
