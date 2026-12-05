@@ -1962,14 +1962,14 @@ QX.P = P
 local pv = Tabs.Party:AddLeftGroupbox("Party", "users") -- first, so the two accounts are the first thing in the tab
 local pf = Tabs.Party:AddLeftGroupbox("Party Farm", "users")
 QX.card(pf, "party", { "PartyFarm" }, { "Party" }, function() return ("Party runs %d"):format(QX.stats.partyRuns or 0) end)
-pf:AddToggle("PartyFarm", { Text = "Party Farm", Default = false, Tooltip = "Raids together with the partner account. The host makes the room and starts it, the member joins. Neither goes back to the overworld alone. Both accounts need this on, on the same PC." })
+pf:AddToggle("PartyFarm", { Text = "Party Farm", Default = false, Tooltip = "Raids together with the partner account. The host makes the room and starts it, the member joins. Neither goes back to the overworld alone. Both accounts need this on, on the same PC. With Auto Priority on, the host's job list decides what the party does and the members follow." })
 pf:AddInput("PartyName", { Text = "Partner", Default = "", Placeholder = "Roblox username", Finished = true, Tooltip = "The other account's Roblox name. A party is up to 4 players: use the next two boxes for more. Every account lists all the others, all on the same PC." })
 pf:AddInput("PartyName2", { Text = "Partner 2", Default = "", Placeholder = "optional", Finished = true })
 pf:AddInput("PartyName3", { Text = "Partner 3", Default = "", Placeholder = "optional", Finished = true })
 local roleIcons -- tiles with the game's own icons (native window only)
 if NATIVE then pcall(function() local I = require(RSv.Config.ui.Icons) roleIcons = { Auto = I.Actions.Swap, Host = I.Raid.Key, Member = I.Inventory.Teams } end) end
 pf:AddDropdown("PartyRole", { Text = "Role", Values = { "Auto", "Host", "Member" }, Default = 1, Icons = roleIcons, Tooltip = "Auto: the account with the lowest UserId of the party hosts. The raid and tier come from the host's Auto Raid settings." })
-pf:AddLabel("The host's Auto Raid settings (Raid tab) pick the raid and tier.", true)
+pf:AddLabel("The host's Auto Raid settings (Raid tab) pick the raid and tier. With Auto Priority on, the host's job list (Priority tab) picks the job, e.g. Smart Farm while the raid cap is spent, and the members follow.", true)
 
 -- everyone side by side: avatar, name, role and where they are right now (2 per row, up to 4)
 if pv.AddUIPassthrough then
@@ -2047,23 +2047,25 @@ if pv.AddUIPassthrough then
 	end)
 end
 
--- Party Farm is a way to run Auto Raid: it switches Auto Raid on with it, and Auto Priority (which flips Auto Raid itself) is turned off.
+-- Party Farm is a way to run Auto Raid: it switches Auto Raid on with it. With Auto Priority on, Priority flips Auto Raid itself (the raid is one job of the list), so Party Farm
+-- then only means "the raid job is a party raid" and stays on when Priority switches Auto Raid off for another job.
+local function prioOn() return Toggles.AutoPriority ~= nil and Toggles.AutoPriority.Value end
 Toggles.PartyFarm:OnChanged(function()
 	if Toggles.PartyFarm.Value then
-		if Toggles.AutoPriority and Toggles.AutoPriority.Value then Toggles.AutoPriority:SetValue(false) end
-		if not Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(true) end
-	elseif Toggles.AutoRaid.Value then
+		if not prioOn() and not Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(true) end
+	elseif not prioOn() and Toggles.AutoRaid.Value then
 		Toggles.AutoRaid:SetValue(false)
 	end
 	P.write()
 end)
-Toggles.AutoRaid:OnChanged(function() if not Toggles.AutoRaid.Value and Toggles.PartyFarm.Value then Toggles.PartyFarm:SetValue(false) end end)
+Toggles.AutoRaid:OnChanged(function() if not Toggles.AutoRaid.Value and Toggles.PartyFarm.Value and not prioOn() then Toggles.PartyFarm:SetValue(false) end end)
 
 local function pfile(uid) return dir .. "/" .. uid .. ".json" end
 function P.write()
 	P.setup() -- host/member must be known before the partner reads it
 	local m = P.mine
 	m.t, m.uid, m.name, m.place, m.job, m.on, m.host = os.time(), LP.UserId, LP.Name, game.PlaceId, game.JobId, Toggles.PartyFarm.Value, P.isHost == true
+	m.pjob = P.isHost and prioOn() and QX.partyPick or nil -- the job the host's Priority picked; the members run the same one
 	local ok, err = pcall(writefile, pfile(LP.UserId), HS:JSONEncode(m))
 	if not ok then log("ERROR party state write", tostring(err)) end
 end
@@ -2137,6 +2139,20 @@ function P.sameServer()
 	if #w == 0 then return false end
 	for _, p in w do if not P.here(p.uid) then return false end end
 	return true
+end
+function QX.partyCapWait() -- seconds until everyone has a raid win left in the hour (the longest wait of the party)
+	P.setup()
+	local w = P.mine.capWait or 0
+	for _, p in P.list do
+		local d = P.read(p.uid)
+		if P.alive(d) then w = math.max(w, d.capWait or 0) end
+	end
+	return w
+end
+function QX.partyFollow() -- a member under Auto Priority: true + the host's job (nil = no word yet); false when we host, or Party Farm / Priority is off
+	if not (Toggles.PartyFarm.Value and prioOn()) or not P.setup() or P.isHost then return false end
+	local d = P.read(P.hostUid)
+	return true, P.alive(d) and d.pjob or nil
 end
 function QX.partyOpened(opened) -- the tier is chosen for everyone: the lowest one open
 	for _, p in P.list do
@@ -3919,6 +3935,9 @@ QX.JOBTOGGLE = { raid = "AutoRaid", boss = "AutoBoss", quest = "AutoQuest", farm
 do -- own scope: the main chunk is at Luau's 200-local limit
 local pr = Tabs.Priority:AddLeftGroupbox("Auto Priority", "list-ordered")
 pr:AddToggle("AutoPriority", { Text = "Auto Priority", Default = false, Tooltip = "Runs the first job below that is on and has work. A fight, raid or mission in progress finishes first. While it is on it switches Auto Raid, Auto Boss, Auto Quest and Auto Farm for you." })
+Toggles.AutoPriority:OnChanged(function() -- back to plain Party Farm: Auto Raid is switched on with it
+	if not Toggles.AutoPriority.Value and Toggles.PartyFarm and Toggles.PartyFarm.Value and not Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(true) end
+end)
 local prOrderLabel = pr:AddLabel("", true)
 pr:AddDropdown("PrioPick", { Text = "Job", Values = { "Quest", "Boss", "Raid", "Farm", "Smart Farm", "Tower" }, Default = 1 })
 pr:AddButton("Move up", function() QX.prioMove(-1) end)
@@ -3978,11 +3997,17 @@ function QX.prioStep()
 	end
 	QX.holdSince = nil
 	local pick
-	for _, k in QX.prioOrder() do
+	local follow, hostJob = QX.partyFollow()
+	if follow then -- a party member does what the host's list picked
+		if not (hostJob and QX.JOBS[hostJob]) then prStatus:SetText("Now: waiting for the host's job") return end
+		pick = hostJob
+	end
+	for _, k in follow and {} or QX.prioOrder() do
 		local idle = QX.idle[k] or 0
 		if k == "boss" then idle = math.max(idle, bossBlockedUntil) end
 		if k == "raid" then -- the 15 wins/hour cap (RaidRun.allowanceWait): while it is spent the raid job rests and the next job on the list runs
 			local okW, w = pcall(function() return require(game:GetService("ReplicatedStorage").Config.RaidRun).allowanceWait(bind().Data:get("RaidAllowance"), os.time()) end)
+			if Toggles.PartyFarm.Value then okW, w = true, QX.partyCapWait() end -- a party raid needs a win left on every account
 			if okW and w > 0 then
 				idle = math.max(idle, now + w)
 				if not QX.capPrio then QX.capPrio = true log("INFO priority: raid cap reached, other jobs run for", w, "s") end
@@ -3991,11 +4016,20 @@ function QX.prioStep()
 		if k == "tower" then idle = math.max(idle, now + (QX.towerState() - os.time())) end -- resting after 3 failed floors (Auto Tower)
 		if Options.PrioOn.Value[QX.JOBS[k]] and idle < now then pick = k break end
 	end
+	QX.partyPick = pick -- the host's file carries it (P.write)
 	if not pick then prStatus:SetText("Now: nothing to do") return end
 	for k, tn in QX.JOBTOGGLE do
 		if k ~= pick and Toggles[tn].Value then Toggles[tn]:SetValue(false) end
 	end
 	if Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
+	if pick ~= "raid" then -- a raid room that was open when the job changed (the party room, a solo one) would block the farm: leave it
+		local okL, Lobby = pcall(require, game:GetService("ReplicatedStorage").Client.services.ClientLobbyService)
+		local room = okL and require(game:GetService("ReplicatedStorage").Packages.Fusion).peek(Lobby.CurrentLobby)
+		if room and room.state == "selecting" then
+			log("INFO priority: leaving the raid room, the job is", pick)
+			pcall(Lobby.Leave)
+		end
+	end
 	local t = Toggles[QX.JOBTOGGLE[pick]]
 	if not t.Value then
 		t:SetValue(true)
