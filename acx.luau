@@ -2879,7 +2879,7 @@ end)
 -- ===== AUTO TOWER (Infinite Tower) =====
 -- Verified live 2026-12-04 (Lobsterlegs55): Network.Tower_Start:InvokeServer("infinite") returns true and teleports into a RAID_PLACE run; the team fights by itself
 -- (Auto) until it is knocked out, floors pay as they are cleared. At the end Network.Tower_Result fires { rewards = {{kind,itemId,amount}}, newBest, runId }; the infinite
--- tower pays first clears only (no claim step), so a run that is not a new best pays nothing and the next run waits 30 min. Return = MatchResults_SetVote("lobby", 1).
+-- tower pays first clears only (no claim step), so a run that is not a new best pays nothing; the next run starts at once, 3 fails in a row rest. Return = MatchResults_SetVote("lobby", 1).
 -- UNVERIFIED: the Elemental Tower (pays on Tower_Claim(runId), 3 claims a day, tires the team).
 QX.tw = Tabs.Farm:AddLeftGroupbox("Auto Tower", "castle")
 QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best is a fail (3 in a row = a long rest, set below). Turns Auto Raid and Auto Boss off." })
@@ -2912,6 +2912,7 @@ task.spawn(function()
 				local g = bind()
 				if not (g.N and g.N.Tower_Start) then return end
 				if game.PlaceId == RAID_PLACE then
+					FS.need() -- the farm loop sends the team's attack orders; with Auto Farm / Smart Farm off nothing else asks for it (found 2026-12-06: tower run, team idle)
 					local r = QX.towerResult
 					if not r then return end
 					QX.towerResult = nil
@@ -2920,7 +2921,7 @@ task.spawn(function()
 					log("INFO tower result", "newBest", tostring(r.newBest), "gems", gems, "run", tostring(r.runId))
 					local _, fails = QX.towerState()
 					fails = r.newBest and 0 or fails + 1
-					local wait = r.newBest and 60 or 60
+					local wait = 0 -- no pause between runs (owner 2026-12-06); only 3 fails in a row rest
 					if fails >= 3 then
 						wait = (tonumber(tostring(Options.TowerRest.Value):match("^(%d+)")) or 6) * 3600
 						fails = 0
