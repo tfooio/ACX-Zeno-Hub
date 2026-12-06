@@ -3685,7 +3685,16 @@ function QX.bossWorldOf(g, RS, enemyId)
 	return ok and def and def.class == "Boss" and QX.bossWorld[enemyId] or nil
 end
 local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
-	if game.PlaceId == RAID_PLACE then questInstanceStep() return end
+	if game.PlaceId == RAID_PLACE then
+		-- A boss Auto Quest started: the saved toggles come back in file order, and restoring Auto Quest (after Auto Boss) switches Auto Boss off, so nothing ordered the team to
+		-- attack and the fight timed out (found 2026-12-06, Ant King: 3 min, 0 targets). The boss marker says the boss is ours: turn Auto Boss back on, its loop fights and returns.
+		if (questStartedBoss or questBossKill) and not Toggles.AutoBoss.Value then
+			Toggles.AutoBoss:SetValue(true)
+			log("INFO quest: Auto Boss was off in the boss fight, turned back on")
+		end
+		questInstanceStep()
+		return
+	end
 	if game.PlaceId ~= OVERWORLD_PLACE then return end
 	do -- a mission file still here 15 min after it was written is left over from a run that ended some other way (forfeit, disconnect): the next instance must not be mistaken for it
 		local mid, mt = (isfile(questMissionFile) and readfile(questMissionFile) or ""):match("^(%S+) (%d+)$")
