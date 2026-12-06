@@ -1608,6 +1608,7 @@ task.spawn(function()
 	local snap = g.N and g.N.MatchResults_Snapshot
 	if snap then snap.OnClientEvent:Connect(function(s)
 		resultsOver = type(s) == "table" and s.status ~= nil and s.status ~= "ongoing"
+		if type(s) == "table" and s.activityId then QX.lastActivity = s.activityId end -- "tower_infinite/59": the floor the tower report shows
 		if resultsOver and not lastOutcome then lastOutcome = tostring(s.status) QX.outcomeAt = os.clock() end
 	end) end
 end)
@@ -1648,7 +1649,7 @@ local function reportRun(kind, title, stage, victory)
 		runStart = now
 		local items = g.Data and g.Data:get("Items") or {}
 		local bal = {}
-		for _, id in { "gems", "gold", "raid_medal", "challenge_key", "voucher", "comet_shard" } do
+		for _, id in { "gems", "gold", "raid_medal", "challenge_key", "voucher", "comet_shard", "trait_tokens" } do
 			if items[id] ~= nil then bal[#bal + 1] = ("%s **%s**"):format(names(id), commas(items[id])) end
 		end
 		local won = victory == true
@@ -2925,6 +2926,31 @@ function QX.elementalTired(g) -- any equipped unit tired today: the server refus
 	end)
 	return ok and res
 end
+-- "retry" is what the results screen's Retry sends (the game offers it for towers unless the result says noRetry or an Elemental claim was taken), "lobby" is Return.
+-- Each vote is sent ONCE: the game's own client treats a second identical vote as taking it back (castVote), and a repeated one here was followed by an extra run (live 2026-12-06).
+-- If the results are still open 12 s later the vote is sent once more, and a retry that still does nothing after 24 s becomes a lobby vote.
+function QX.towerVote(g, vote)
+	local t0 = os.clock()
+	local sends = 0
+	while resultsOver and game.PlaceId == RAID_PLACE and alive and os.clock() - t0 < 24 do
+		if sends == 0 or (os.clock() - t0 > 12 * sends) then
+			sends += 1
+			log("INFO tower vote", vote, "send", sends)
+			g.N.MatchResults_SetVote:FireServer(vote, 1)
+			if vote == "lobby" and sends >= 3 then return end
+		end
+		task.wait(0.5)
+	end
+	if resultsOver and game.PlaceId == RAID_PLACE and vote == "retry" then
+		log("ERROR tower retry did nothing for 24 s, returning instead")
+		g.N.MatchResults_SetVote:FireServer("lobby", 1)
+	end
+end
+function QX.towerReport(title, items, newBest) -- Discord report of a tower run: rewards listed as drops, floor from the last results snapshot
+	for _, it in items or {} do if it.itemId then runDrops[it.itemId] = (runDrops[it.itemId] or 0) + (it.amount or 0) end end
+	local floor = tostring(QX.lastActivity or ""):match("^tower_[^/]+/(%d+)$")
+	reportRun("Tower", title, floor and ("Floor " .. floor .. (newBest and ", new best" or "")) or "-", nil)
+end
 task.spawn(function()
 	local g = bind()
 	local ev = g.N and g.N.Tower_Result
@@ -2945,7 +2971,7 @@ task.spawn(function()
 					if not r then return end
 					QX.towerResult = nil
 					if r.claim then -- Elemental Tower: the result offers a claim, pay it before leaving
-						local c, file = r.claim, QX.elFile
+						local c, file, vote = r.claim, QX.elFile, "lobby"
 						local _, fails = QX.towerState(file)
 						local wait = 0
 						if c.claimed then
@@ -2953,7 +2979,7 @@ task.spawn(function()
 						elseif c.block then
 							log("INFO elemental no claim:", tostring(c.block), "claims left", tostring(c.claimsLeft))
 							fails += 1
-							if c.block ~= "no_floors" or fails >= 3 then wait, fails = QX.untilReset(), 0 end -- tired / no claims left: nothing more today; 3 wiped runs in a row: give up for today
+							if c.block ~= "no_floors" or fails >= 3 then wait, fails = QX.untilReset(), 0 else vote = "retry" end -- tired / no claims left: nothing more today; 3 wiped runs in a row: give up for today; else try again at once
 						else
 							local okc, res = pcall(g.N.Tower_Claim.InvokeServer, g.N.Tower_Claim, r.runId)
 							local paid = {}
@@ -2962,10 +2988,12 @@ task.spawn(function()
 							if not okc then log("ERROR elemental claim", tostring(res)) end
 							wait, fails = QX.untilReset(), 0 -- the claim tired this team
 							setBit("raid", "Elemental: claimed " .. table.concat(paid, ", "))
+							if okc and type(res) == "table" then c.paidItems = res.paid end
 						end
 						pcall(writefile, file, ("%d %d"):format(os.time() + wait, fails))
-						task.wait(4)
-						g.N.MatchResults_SetVote:FireServer("lobby", 1)
+						QX.towerReport("Elemental Tower", c.paidItems, false)
+						task.wait(2)
+						QX.towerVote(g, vote)
 						return
 					end
 					local gems = 0
@@ -2980,12 +3008,14 @@ task.spawn(function()
 						log("INFO tower failed 3 times in a row, resting", wait // 3600, "h")
 					end
 					pcall(writefile, QX.towerFile, ("%d %d"):format(os.time() + wait, fails))
+						QX.towerReport("Infinite Tower", r.rewards, r.newBest)
 					setBit("raid", ("Tower: finished, +%d gems%s"):format(gems, r.newBest and " (new best)" or ""))
-					task.wait(4) -- rewards settle before leaving
-					g.N.MatchResults_SetVote:FireServer("lobby", 1)
+					task.wait(2) -- rewards settle before leaving
+					QX.towerVote(g, wait == 0 and "retry" or "lobby")
 				elseif game.PlaceId == OVERWORLD_PLACE and not raidBusy then
 					local which, file = "infinite", QX.towerFile
 					if Toggles.AutoElemental.Value and os.time() >= QX.towerState(QX.elFile) then
+						QX.applyTeam("tower:elemental") -- Auto Teams: this tower's team first (it may be the one without tired units)
 						if QX.elementalTired(g) then
 							pcall(writefile, QX.elFile, ("%d 0"):format(os.time() + QX.untilReset()))
 							log("INFO elemental: a unit of the team is tired, resting until the daily reset")
@@ -2999,6 +3029,7 @@ task.spawn(function()
 					end
 					local nextAt = QX.towerState(file)
 					if os.time() < nextAt then setBit("raid", ("Tower: resting, next run in %d min"):format(math.ceil((nextAt - os.time()) / 60))) return end
+					QX.applyTeam("tower:" .. which)
 					local ok2, started, why = pcall(g.N.Tower_Start.InvokeServer, g.N.Tower_Start, which)
 					log("INFO tower start", which, tostring(ok2), tostring(started), tostring(why))
 					if not (ok2 and started) then
@@ -3027,6 +3058,7 @@ task.spawn(function()
 	local function mark() at, warned = os.clock(), false end
 	if g.N and g.N.MatchResults_OutcomeBanner then g.N.MatchResults_OutcomeBanner.OnClientEvent:Connect(mark) end
 	if g.N and g.N.Tower_Result then g.N.Tower_Result.OnClientEvent:Connect(mark) end
+	if g.N and g.N.Gamemode_RunReset then g.N.Gamemode_RunReset.OnClientEvent:Connect(function() at = nil end) end -- a Retry starts a new run
 	local lastVote = 0
 	while alive do
 		if game.PlaceId == RAID_PLACE and at then
@@ -4129,7 +4161,7 @@ do local okT, d = pcall(function() return HS:JSONDecode(readfile(teamsFile)) end
 local function saveTeams() local okS, e = pcall(writefile, teamsFile, HS:JSONEncode(teams)) if not okS then log("ERROR teams save", tostring(e)) end end
 
 local keyLabel = {} -- key -> "Farm: Blue Planet" (status line)
-local modeMaps, mapKey = { Farm = {}, Boss = {}, Raid = {} }, { Farm = {}, Boss = {}, Raid = {} } -- two short dropdowns (mode, then map) instead of one long list
+local modeMaps, mapKey = { Farm = {}, Boss = {}, Raid = {}, Tower = {} }, { Farm = {}, Boss = {}, Raid = {}, Tower = {} } -- two short dropdowns (mode, then map) instead of one long list
 local function addKey(k, mode, l) local list = modeMaps[mode] list[#list + 1] = l mapKey[mode][l] = k keyLabel[k] = mode .. ": " .. l end
 local worlds = { "alien", "pirate", "ninja", "city", "ant" }
 addKey("farm", "Farm", "Any map")
@@ -4139,6 +4171,9 @@ for _, w in worlds do addKey("boss:" .. w, "Boss", QX.WL[w]) end
 addKey("raid", "Raid", "Any raid")
 for _, name in RAID_NAMES do addKey("raid:" .. RAID_ID[name], "Raid", name) end
 addKey("raid_ban", "Raid", "A class is banned")
+addKey("tower", "Tower", "Any tower")
+addKey("tower:infinite", "Tower", "Infinite Tower")
+addKey("tower:elemental", "Tower", "Elemental Tower")
 
 local function owned(uids)
 	local g = bind()
@@ -4211,7 +4246,7 @@ tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false })
 local mapIcons = { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } -- tiles instead of a pop-up list: a list opened near the bottom ran past the window and could not be clicked (owner 2026-12-04)
 for _, w in worlds do mapIcons[QX.WL[w]] = QX.WI[w] end
 mapIcons["A class is banned"] = "rbxassetid://72385716590284" -- the game's Vanguard class icon (Theme.Asset.class_icon.Vanguard), crossed out by the tile
-tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid" }, Default = 1 })
+tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid", "Tower" }, Default = 1 })
 tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Crossed = { ["A class is banned"] = true } })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
