@@ -2880,22 +2880,50 @@ end)
 -- Verified live 2026-12-04 (Lobsterlegs55): Network.Tower_Start:InvokeServer("infinite") returns true and teleports into a RAID_PLACE run; the team fights by itself
 -- (Auto) until it is knocked out, floors pay as they are cleared. At the end Network.Tower_Result fires { rewards = {{kind,itemId,amount}}, newBest, runId }; the infinite
 -- tower pays first clears only (no claim step), so a run that is not a new best pays nothing; the next run starts at once, 3 fails in a row rest. Return = MatchResults_SetVote("lobby", 1).
--- UNVERIFIED: the Elemental Tower (pays on Tower_Claim(runId), 3 claims a day, tires the team).
+-- Elemental Tower (2026-12-06, docs/features/auto-tower.md): Tower_Start("elemental"); 50 floors, one element for the whole week; Tower_Result carries `claim` = { claimed, block, claimsLeft },
+-- Tower_Claim(runId) pays tower coins + boss-floor items, uses 1 of 3 claims a day and tires the 5 units of that run until the daily reset (a tired unit blocks the next start).
 QX.tw = Tabs.Farm:AddLeftGroupbox("Auto Tower", "castle")
 QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best is a fail (3 in a row = a long rest, set below). Turns Auto Raid and Auto Boss off." })
-Toggles.AutoTower:OnChanged(function()
-	if Toggles.AutoTower.Value then
-		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
-		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
-	end
-end)
-Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
-Toggles.AutoBoss:OnChanged(function() if Toggles.AutoBoss.Value and Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end end)
+QX.tw:AddToggle("AutoElemental", { Text = "Auto Elemental Tower", Default = false, Tooltip = "Climbs the weekly Elemental Tower, claims the rewards (tower coins, boss items) and then rests until the daily reset, because a claim tires the team. Runs before the Infinite Tower when both are on. Turns Auto Raid and Auto Boss off." })
+for _, id in { "AutoTower", "AutoElemental" } do
+	Toggles[id]:OnChanged(function()
+		if Toggles[id].Value then
+			if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+			if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+		end
+	end)
+end
+for _, id in { "AutoRaid", "AutoBoss" } do
+	Toggles[id]:OnChanged(function()
+		if Toggles[id].Value then
+			if Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end
+			if Toggles.AutoElemental.Value then Toggles.AutoElemental:SetValue(false) end
+		end
+	end)
+end
 QX.tw:AddDropdown("TowerRest", { Text = "Rest after 3 fails", Values = { "1 hour", "3 hours", "6 hours", "12 hours", "24 hours" }, Default = 3 })
 QX.towerFile = ("AnimeChampionsX/tower_next_%d.txt"):format(LP.UserId) -- "<os.time() before which no new run starts> <fails in a row>" (every run is a new place, so memory is lost)
-function QX.towerState()
-	local a, b = (isfile(QX.towerFile) and readfile(QX.towerFile) or ""):match("^(%d+) ?(%d*)")
+QX.elFile = ("AnimeChampionsX/elemental_next_%d.txt"):format(LP.UserId) -- same format, for the Elemental Tower
+function QX.towerState(file)
+	file = file or QX.towerFile
+	local a, b = (isfile(file) and readfile(file) or ""):match("^(%d+) ?(%d*)")
 	return tonumber(a) or 0, tonumber(b) or 0
+end
+function QX.untilReset() -- seconds to the next daily reset (claims and tiredness are per day)
+	local ok, t = pcall(function()
+		local n = workspace:GetServerTimeNow()
+		return require(game:GetService("ReplicatedStorage").Config.Quests.Dailies).nextResetAt(n) - n
+	end)
+	return ok and type(t) == "number" and t > 0 and math.ceil(t) + 5 or 6 * 3600
+end
+function QX.elementalTired(g) -- any equipped unit tired today: the server refuses the start
+	local ok, res = pcall(function()
+		local fat, day = g.Data:get("TowerFatigue"), require(game:GetService("ReplicatedStorage").Config.Quests.Dailies).currentDay(workspace:GetServerTimeNow())
+		if type(fat) ~= "table" or fat.day ~= day or type(fat.uids) ~= "table" then return false end
+		for _, uid in g.Data:get("EquippedChampions") or {} do if fat.uids[uid] then return true end end
+		return false
+	end)
+	return ok and res
 end
 task.spawn(function()
 	local g = bind()
@@ -2907,7 +2935,7 @@ task.spawn(function()
 	waitReady()
 	local lastWhy
 	while alive do
-		if Toggles.AutoTower.Value or (QX.towerResult and game.PlaceId == RAID_PLACE) then -- the saved toggles of a new place can come back with Auto Tower off (priority had switched it), but a finished run must still be closed
+		if Toggles.AutoTower.Value or Toggles.AutoElemental.Value or (QX.towerResult and game.PlaceId == RAID_PLACE) then -- the saved toggles of a new place can come back with Auto Tower off (priority had switched it), but a finished run must still be closed
 			local ok, err = xpcall(function()
 				local g = bind()
 				if not (g.N and g.N.Tower_Start) then return end
@@ -2916,6 +2944,30 @@ task.spawn(function()
 					local r = QX.towerResult
 					if not r then return end
 					QX.towerResult = nil
+					if r.claim then -- Elemental Tower: the result offers a claim, pay it before leaving
+						local c, file = r.claim, QX.elFile
+						local _, fails = QX.towerState(file)
+						local wait = 0
+						if c.claimed then
+							wait = QX.untilReset()
+						elseif c.block then
+							log("INFO elemental no claim:", tostring(c.block), "claims left", tostring(c.claimsLeft))
+							fails += 1
+							if c.block ~= "no_floors" or fails >= 3 then wait, fails = QX.untilReset(), 0 end -- tired / no claims left: nothing more today; 3 wiped runs in a row: give up for today
+						else
+							local okc, res = pcall(g.N.Tower_Claim.InvokeServer, g.N.Tower_Claim, r.runId)
+							local paid = {}
+							for _, it in (okc and type(res) == "table" and res.paid) or {} do paid[#paid + 1] = ("%s x%s"):format(tostring(it.itemId), tostring(it.amount)) end
+							log("INFO elemental claim", tostring(okc), okc and type(res) == "table" and tostring(res.claim and res.claim.claimed) or tostring(res), table.concat(paid, ", "))
+							if not okc then log("ERROR elemental claim", tostring(res)) end
+							wait, fails = QX.untilReset(), 0 -- the claim tired this team
+							setBit("raid", "Elemental: claimed " .. table.concat(paid, ", "))
+						end
+						pcall(writefile, file, ("%d %d"):format(os.time() + wait, fails))
+						task.wait(4)
+						g.N.MatchResults_SetVote:FireServer("lobby", 1)
+						return
+					end
 					local gems = 0
 					for _, it in r.rewards or {} do if it.itemId == "gems" then gems += it.amount end end
 					log("INFO tower result", "newBest", tostring(r.newBest), "gems", gems, "run", tostring(r.runId))
@@ -2932,12 +2984,25 @@ task.spawn(function()
 					task.wait(4) -- rewards settle before leaving
 					g.N.MatchResults_SetVote:FireServer("lobby", 1)
 				elseif game.PlaceId == OVERWORLD_PLACE and not raidBusy then
-					local nextAt = QX.towerState()
+					local which, file = "infinite", QX.towerFile
+					if Toggles.AutoElemental.Value and os.time() >= QX.towerState(QX.elFile) then
+						if QX.elementalTired(g) then
+							pcall(writefile, QX.elFile, ("%d 0"):format(os.time() + QX.untilReset()))
+							log("INFO elemental: a unit of the team is tired, resting until the daily reset")
+						else
+							which, file = "elemental", QX.elFile
+						end
+					end
+					if which == "infinite" and not Toggles.AutoTower.Value then
+						setBit("raid", ("Elemental: resting, next run in %d min"):format(math.ceil((QX.towerState(QX.elFile) - os.time()) / 60)))
+						return
+					end
+					local nextAt = QX.towerState(file)
 					if os.time() < nextAt then setBit("raid", ("Tower: resting, next run in %d min"):format(math.ceil((nextAt - os.time()) / 60))) return end
-					local ok2, started, why = pcall(g.N.Tower_Start.InvokeServer, g.N.Tower_Start, "infinite")
-					log("INFO tower start", tostring(ok2), tostring(started), tostring(why))
+					local ok2, started, why = pcall(g.N.Tower_Start.InvokeServer, g.N.Tower_Start, which)
+					log("INFO tower start", which, tostring(ok2), tostring(started), tostring(why))
 					if not (ok2 and started) then
-						pcall(writefile, QX.towerFile, ("%d %d"):format(os.time() + 600, select(2, QX.towerState()))) -- refused (locked, busy): do not hammer the remote
+						pcall(writefile, file, ("%d %d"):format(os.time() + 600, select(2, QX.towerState(file)))) -- refused (locked, busy): do not hammer the remote
 						if why ~= lastWhy then lastWhy = why log("ERROR tower refused", tostring(why)) end
 					else
 						setBit("raid", "Tower: climbing")
