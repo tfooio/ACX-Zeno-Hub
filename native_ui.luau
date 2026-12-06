@@ -802,7 +802,7 @@ return function(env)
 	-- ===== window =====
 	local Window = {}
 	-- the game's tab bar only draws icons when EVERY tab has one, so each tab gets one of the game's own icons (an unknown tab gets the placeholder)
-	local TAB_ICONS = { Farm = { "Quests", "EnemiesDefeated" }, Priority = { "Actions", "Pin" }, Raid = { "Quests", "WeeklyRaid" }, Party = { "Quests", "ChampionsDiscovered" },
+	local TAB_ICONS = { Farm = { "Quests", "EnemiesDefeated" }, Priority = { "Actions", "Pin" }, Raid = { "Quests", "WeeklyRaid" }, Tower = { "Windows", "Tower" }, Party = { "Quests", "ChampionsDiscovered" },
 		Shops = { "Windows", "Store" }, Summon = { "Windows", "Summon" }, Teams = { "Inventory", "Teams" }, Quests = { "Windows", "Quests" }, Units = { "Windows", "Inventory" },
 		Misc = { "Windows", "Crafting" }, Discord = { "Windows", "Updates" }, Settings = { "Windows", "Settings" } }
 	local function tabIcon(name)

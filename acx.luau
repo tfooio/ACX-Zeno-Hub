@@ -306,6 +306,7 @@ local Tabs = {
 	Farm = Window:AddTab("Farm", "swords"),
 	Priority = Window:AddTab("Priority", "list-ordered"),
 	Raid = Window:AddTab("Raid", "castle"),
+	Tower = Window:AddTab("Tower", "landmark"),
 	Party = Window:AddTab("Party", "handshake"),
 	Shops = Window:AddTab("Shops", "shopping-cart"),
 	Summon = Window:AddTab("Summon", "sparkles"),
@@ -2883,7 +2884,7 @@ end)
 -- tower pays first clears only (no claim step), so a run that is not a new best pays nothing; the next run starts at once, 3 fails in a row rest. Return = MatchResults_SetVote("lobby", 1).
 -- Elemental Tower (2026-12-06, docs/features/auto-tower.md): Tower_Start("elemental"); 50 floors, one element for the whole week; Tower_Result carries `claim` = { claimed, block, claimsLeft },
 -- Tower_Claim(runId) pays tower coins + boss-floor items, uses 1 of 3 claims a day and tires the 5 units of that run until the daily reset (a tired unit blocks the next start).
-QX.tw = Tabs.Farm:AddLeftGroupbox("Auto Tower", "castle")
+QX.tw = Tabs.Tower:AddLeftGroupbox("Auto Tower", "landmark")
 QX.tw:AddToggle("AutoTower", { Text = "Auto Tower", Default = false, Tooltip = "Climbs the Infinite Tower again and again. Floors you have not reached before pay gems, Stat Rerolls and Vouchers; a run that does not beat your best is a fail (3 in a row = a long rest, set below). Turns Auto Raid and Auto Boss off." })
 QX.tw:AddToggle("AutoElemental", { Text = "Auto Elemental Tower", Default = false, Tooltip = "Climbs the weekly Elemental Tower, claims the rewards (tower coins, boss items) and then rests until the daily reset, because a claim tires the team. Runs before the Infinite Tower when both are on. Turns Auto Raid and Auto Boss off." })
 for _, id in { "AutoTower", "AutoElemental" } do
