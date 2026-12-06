@@ -3082,7 +3082,7 @@ end)
 -- A kill/event quest whose counter does not move for 6 min is skipped for 30 min.
 local qa = Tabs.Quests:AddLeftGroupbox("Auto Quest", "scroll")
 QX.card(qa, "quest", { "AutoQuest", "AutoSideQuest" }, { "Quest", "Side quests" }, function() local st = QX.stats return ("Claimed %d | Missions %d/%d won"):format(st.questClaimed or 0, st.missionWon or 0, (st.missionWon or 0) + (st.missionLost or 0)) end)
-qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
+qa:AddToggle("AutoQuest", { Text = "Auto Quest", Default = false, Tooltip = "Accepts and claims the main quest of each world, farms the kills they ask for, then fights the world boss. When every world is done it carries on with the other quest lines. Quests it cannot do yet are skipped. Turns Auto Raid and Auto Boss off." })
 qa:AddToggle("QuestBosses", { Text = "Fight world bosses", Default = false, Tooltip = "Off: Auto Quest only farms the enemies its quests ask for. On: when no quest is left in a world it also fights that world's boss, which opens the next world, and repeats a boss for a 'defeat the boss N times' step." })
 qa:AddToggle("QuestPayPortals", { Text = "Pay for boss portals", Default = false, Tooltip = "Lets Auto Quest repair the next boss portal with gold (ninja 300k, city 3M, ant 12M) so it can fight the boss. Off: it stops and tells you the price." })
 qa:AddToggle("AutoSideQuest", { Text = "Auto Side Quest", Default = false, Tooltip = "Does the quest lines that are not a world's main line (earlier world first), with the same steps as Auto Quest. Quests that need a game pass are skipped. Turns Auto Quest, Auto Raid and Auto Boss off." })
@@ -3684,7 +3684,7 @@ function QX.bossWorldOf(g, RS, enemyId)
 	local ok, def = pcall(g.CD.get, enemyId) -- get() throws for an id the game does not know
 	return ok and def and def.class == "Boss" and QX.bossWorld[enemyId] or nil
 end
-local function questStep(side) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss)
+local function questStep(side, fromMain) -- side = true: Auto Side Quest (the lines that are not the world's main line); false: Auto Quest (main lines, then the boss; fromMain: it has run out and hands over to the side lines)
 	if game.PlaceId == RAID_PLACE then
 		-- A boss Auto Quest started: the saved toggles come back in file order, and restoring Auto Quest (after Auto Boss) switches Auto Boss off, so nothing ordered the team to
 		-- attack and the fight timed out (found 2026-12-06, Ant King: 3 min, 0 targets). The boss marker says the boss is ours: turn Auto Boss back on, its loop fights and returns.
@@ -3747,11 +3747,12 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 	local entries = {}
 	if side then
 		for id, line in Q.getAllLines() do
-			if not line.daily then
+			if not line.daily and not (fromMain and line.weekly) then -- Auto Quest's hand-over skips the weeklies (endless grinds would hold the quest job for good)
 				local lw = Q.worldOf(line.quests[1])
 				local isMain = false
 				if lw then for _, l in Q.worldLines(lw) do if l.id == id and not l.postWorld then isMain = true end end end
-				if not isMain then entries[#entries + 1] = { line = line, w = lw or QUEST_WORLDS[1], order = table.find(QUEST_WORLDS, lw or "") or 0 } end
+				-- weekly lines last: they have no world (so they sorted first) and some are endless ("defeat 100,000"), which kept the farm busy and the real quest lines never got their turn
+				if not isMain then entries[#entries + 1] = { line = line, w = lw or QUEST_WORLDS[1], order = line.weekly and 99 or table.find(QUEST_WORLDS, lw or "") or 0 } end
 			end
 		end
 		table.sort(entries, function(a, b) if a.order ~= b.order then return a.order < b.order end return a.line.id < b.line.id end)
@@ -3966,7 +3967,11 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 			end
 		end
 	end
-	if side then setBit("raid", "Side quests: nothing left that can run now") return end
+	if side then
+		if fromMain then QX.idle.quest = os.clock() + 300 end
+		setBit("raid", "Side quests: nothing left that can run now")
+		return
+	end
 	if frontier and not Toggles.QuestBosses.Value then
 		QX.idle.quest = os.clock() + 300 -- Auto Priority moves on to the next job and tries the quests again in 5 min
 		setBit("raid", ("Quest: nothing left to farm here. The %s boss opens the next world (turn on Fight world bosses)"):format(frontier))
@@ -4012,9 +4017,8 @@ local function questStep(side) -- side = true: Auto Side Quest (the lines that a
 			log("INFO quest: starting the boss of", frontier)
 		end
 		setBit("raid", "Quest: boss of " .. frontier)
-	else
-		QX.idle.quest = os.clock() + 300
-		setBit("raid", "Quest: nothing left to do")
+	else -- every world is cleared and its main lines are done: carry on with the other lines (Solo Hunter's rifts ...), as Auto Side Quest would
+		return questStep(true, true)
 	end
 end
 task.spawn(function()
