@@ -144,6 +144,10 @@ Library.Scheme.AccentColor = Color3.fromRGB(96, 165, 250) end
 
 env.ACXLib = Library -- handle for remote control/testing from the executor
 local Options, Toggles = Library.Options, Library.Toggles
+-- Saved toggles come back one by one (file order) and many switch a rival off in their OnChanged ("Auto Tower on -> Auto Boss off"); the autosave then kept the wrong result.
+-- QX.restoring is true while the saved config loads: QX.off does nothing then, so the file is restored exactly as it was saved. Outside the load it is a plain SetValue(false).
+QX.restoring = false
+function QX.off(name) local t = Toggles[name] if QX.restoring or not (t and t.Value) then return end t:SetValue(false) end
 local alive = true
 
 local function hrp()
@@ -2072,11 +2076,11 @@ Toggles.PartyFarm:OnChanged(function()
 	if Toggles.PartyFarm.Value then
 		if not prioOn() and not Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(true) end
 	elseif not prioOn() and Toggles.AutoRaid.Value then
-		Toggles.AutoRaid:SetValue(false)
+		QX.off("AutoRaid")
 	end
 	P.write()
 end)
-Toggles.AutoRaid:OnChanged(function() if not Toggles.AutoRaid.Value and Toggles.PartyFarm.Value and not prioOn() then Toggles.PartyFarm:SetValue(false) end end)
+Toggles.AutoRaid:OnChanged(function() if not Toggles.AutoRaid.Value and Toggles.PartyFarm.Value and not prioOn() then QX.off("PartyFarm") end end)
 
 local function pfile(uid) return dir .. "/" .. uid .. ".json" end
 function P.write()
@@ -2743,11 +2747,11 @@ bs:AddToggle("AutoBoss", { Text = "Auto Boss Farm", Default = false })
 bs:AddDropdown("BossWorld", { Text = "Boss", Icons = NATIVE and QX.WI or nil, Labels = QX.WL, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 2 })
 local bossHold = false -- true while Auto Boss owns the character in the overworld: the farm must not pull us off the gate between steps (it did after every Return)
 Toggles.AutoBoss:OnChanged(function()
-	if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
+	if Toggles.AutoBoss.Value and Toggles.AutoRaid.Value then QX.off("AutoRaid") end
 	bossHold = Toggles.AutoBoss.Value and game.PlaceId == OVERWORLD_PLACE
 	raidBusy = bossHold
 end)
-Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end end)
+Toggles.AutoRaid:OnChanged(function() if Toggles.AutoRaid.Value and Toggles.AutoBoss.Value then QX.off("AutoBoss") end end)
 
 local bossOutcome -- { kind, at } of the newest MatchResults_OutcomeBanner
 task.spawn(function()
@@ -2904,16 +2908,16 @@ QX.tw:AddToggle("AutoElemental", { Text = "Auto Elemental Tower", Default = fals
 for _, id in { "AutoTower", "AutoElemental" } do
 	Toggles[id]:OnChanged(function()
 		if Toggles[id].Value then
-			if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
-			if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+			if Toggles.AutoRaid.Value then QX.off("AutoRaid") end
+			if Toggles.AutoBoss.Value then QX.off("AutoBoss") end
 		end
 	end)
 end
 for _, id in { "AutoRaid", "AutoBoss" } do
 	Toggles[id]:OnChanged(function()
 		if Toggles[id].Value then
-			if Toggles.AutoTower.Value then Toggles.AutoTower:SetValue(false) end
-			if Toggles.AutoElemental.Value then Toggles.AutoElemental:SetValue(false) end
+			if Toggles.AutoTower.Value then QX.off("AutoTower") end
+			if Toggles.AutoElemental.Value then QX.off("AutoElemental") end
 		end
 	end)
 end
@@ -3103,22 +3107,22 @@ qa:AddToggle("AutoSideQuest", { Text = "Auto Side Quest", Default = false, Toolt
 Toggles.AutoSideQuest:OnChanged(function()
 	if not Toggles.AutoSideQuest.Value then questWant = nil if not Toggles.AutoQuest.Value and env.ACXQuestAAOff then env.ACXQuestAAOff() end end
 	if Toggles.AutoSideQuest.Value then
-		if Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
-		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
-		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+		if Toggles.AutoQuest.Value then QX.off("AutoQuest") end
+		if Toggles.AutoRaid.Value then QX.off("AutoRaid") end
+		if Toggles.AutoBoss.Value then QX.off("AutoBoss") end
 	end
 end)
 Toggles.AutoQuest:OnChanged(function()
 	if not Toggles.AutoQuest.Value then questWant = nil if not Toggles.AutoSideQuest.Value and env.ACXQuestAAOff then env.ACXQuestAAOff() end end
 	if Toggles.AutoQuest.Value then
-		if Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
-		if Toggles.AutoRaid.Value then Toggles.AutoRaid:SetValue(false) end
-		if Toggles.AutoBoss.Value then Toggles.AutoBoss:SetValue(false) end
+		if Toggles.AutoSideQuest.Value then QX.off("AutoSideQuest") end
+		if Toggles.AutoRaid.Value then QX.off("AutoRaid") end
+		if Toggles.AutoBoss.Value then QX.off("AutoBoss") end
 	end
 end)
 Toggles.AutoRaid:OnChanged(function()
-	if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then Toggles.AutoQuest:SetValue(false) end
-	if Toggles.AutoRaid.Value and Toggles.AutoSideQuest.Value then Toggles.AutoSideQuest:SetValue(false) end
+	if Toggles.AutoRaid.Value and Toggles.AutoQuest.Value then QX.off("AutoQuest") end
+	if Toggles.AutoRaid.Value and Toggles.AutoSideQuest.Value then QX.off("AutoSideQuest") end
 end)
 -- ===== SMART FARM =====
 -- Which world farms best differs per account (team strength, unlocked worlds), so nothing is hard-coded: the hub tests every world it can enter for SMART_TEST_SECONDS
@@ -3198,7 +3202,7 @@ end
 Toggles.SmartFarm:OnChanged(function()
 	if Toggles.SmartFarm.Value then
 		for _, n in { "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest" } do
-			if Toggles[n] and Toggles[n].Value then Toggles[n]:SetValue(false) end
+			if Toggles[n] and Toggles[n].Value then QX.off(n) end
 		end
 		raidBusy = false
 	else
@@ -3206,7 +3210,7 @@ Toggles.SmartFarm:OnChanged(function()
 	end
 end)
 for _, n in { "AutoRaid", "AutoBoss", "AutoQuest", "AutoSideQuest" } do
-	Toggles[n]:OnChanged(function() if Toggles[n].Value and Toggles.SmartFarm.Value then Toggles.SmartFarm:SetValue(false) end end)
+	Toggles[n]:OnChanged(function() if Toggles[n].Value and Toggles.SmartFarm.Value then QX.off("SmartFarm") end end)
 end
 local function smartTravel(g, world) -- true when the game moved us (it answers with the arrival CFrame); a refusal (world locked) answers with something else
 	local ok, res = pcall(g.N.Overworld_Travel.InvokeServer, g.N.Overworld_Travel, world)
@@ -4838,7 +4842,9 @@ if not NATIVE then SaveManager:BuildConfigSection(Tabs.Settings) ThemeManager:Ap
 local AUTO = "autosave"
 local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/" .. AUTO .. ".json"
 if isfile(autoPath) then
+	QX.restoring = true -- see QX.off: no toggle may switch another off while the file is being put back
 	local ok, err = SaveManager:Load(AUTO)
+	task.delay(2, function() QX.restoring = false end) -- every element is applied from a deferred call, so the flag outlives them
 	if not ok then log("ERROR autosave load", err) end
 	-- diagnostic: what the file held versus what the hub shows a few seconds after the (deferred) load. pendingRestore itself is filled near the top of the file,
 	-- before RaidTier/FeedUnits/FeedFruit's dropdowns are built; see the comment there.
@@ -4855,29 +4861,38 @@ task.delay(4, function() -- after the deferred config load
 end)
 local function mayAutosave() -- never write the defaults over a saved value that has not been restored yet (gives up after 2 minutes), nor a half torn-down config
 	if not (Toggles.AutoRaid and Toggles.AutoFarm and Options.RaidTier and Options.Priority) then return false end -- AutoRaid/AutoFarm are toggles, the others options
+	if QX.restoring then return false end
 	return next(pendingRestore) == nil or os.clock() - startedAt > 120
+end
+function QX.saveConfig() -- every 5 s, and when a teleport starts (the hub is reloaded in the next place and does not save on unload: changes of the last seconds were lost)
+	if not alive then return end -- a stale copy must not write its torn-down settings over the file
+	if mayAutosave() then
+		if isfile(autoPath) then -- the file as it is now (the last save) becomes the good copy, if it is whole
+			local okb, txt = pcall(readfile, autoPath)
+			local okd, d = pcall(function() return game:GetService("HttpService"):JSONDecode(txt) end)
+			if okb and okd and type(d) == "table" and type(d.objects) == "table" then pcall(writefile, autoPath .. ".bak", txt) end
+		end
+		local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
+		if not ok then log("ERROR autosave", err) end
+	else
+		local waiting = {}
+		for k in pendingRestore do waiting[#waiting + 1] = k end
+		log("INFO autosave skipped: waiting for", table.concat(waiting, ","), "complete", tostring(Toggles.AutoRaid ~= nil and Options.RaidTier ~= nil and Options.Priority ~= nil)) -- deduplicated by the log
+	end
 end
 task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine for a handful of settings
 	while alive do
 		task.wait(5)
-		if mayAutosave() then
-			if isfile(autoPath) then -- the file as it is now (the last save) becomes the good copy, if it is whole
-				local okb, txt = pcall(readfile, autoPath)
-				local okd, d = pcall(function() return game:GetService("HttpService"):JSONDecode(txt) end)
-				if okb and okd and type(d) == "table" and type(d.objects) == "table" then pcall(writefile, autoPath .. ".bak", txt) end
-			end
-			local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
-			if not ok then log("ERROR autosave", err) end
-		else
-			local waiting = {}
-			for k in pendingRestore do waiting[#waiting + 1] = k end
-			log("INFO autosave skipped: waiting for", table.concat(waiting, ","), "complete", tostring(Toggles.AutoRaid ~= nil and Options.RaidTier ~= nil and Options.Priority ~= nil)) -- deduplicated by the log
-		end
+		QX.saveConfig()
 	end
+end)
+QX.teleportSave = LP.OnTeleport:Connect(function(state)
+	if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then QX.saveConfig() end
 end)
 
 local function unload()
 	alive = false
+	if QX.teleportSave then QX.teleportSave:Disconnect() end
 	-- No save here: by the time Library:Unload() calls this the settings are already torn down, so it wrote an almost empty file and the next start lost everything
 	-- (found 2026-11-30). The 5 s autosave keeps the file current.
 	idled:Disconnect()
