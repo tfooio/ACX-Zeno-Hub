@@ -47,6 +47,19 @@ local CACHE = ROOT .. "/Cache"
 -- catch it every single reload.
 do
 	local autoPath = ROOT .. "/settings/" .. LP.UserId .. "/autosave.json"
+	-- A save cut off by a closed game (the executor's client is closed and relaunched often) leaves a half-written file; the hub then started from the defaults and the 5 s
+	-- autosave wrote them over what was left (found 2026-12-06: "Failed to decode config data", webhook and every setting gone). Every good save is copied to autosave.json.bak
+	-- (see the Settings section); a file that does not decode is replaced by that copy before anything reads it, and kept as .corrupt.
+	local function decodes(p) local ok, d = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(p)) end) return ok and type(d) == "table" and type(d.objects) == "table" end
+	if isfile(autoPath) and not decodes(autoPath) then
+		pcall(writefile, autoPath .. ".corrupt", readfile(autoPath))
+		if isfile(autoPath .. ".bak") and decodes(autoPath .. ".bak") then
+			pcall(writefile, autoPath, readfile(autoPath .. ".bak"))
+			QX.configNote = "ERROR config file was unreadable, restored the last good copy (.bak); the bad one is kept as autosave.json.corrupt"
+		else
+			QX.configNote = "ERROR config file was unreadable and there is no good copy; starting from the defaults (bad file kept as autosave.json.corrupt)"
+		end
+	end
 	if isfile(autoPath) then
 		local okj, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(autoPath)) end)
 		if okj and type(data) == "table" then
@@ -82,6 +95,7 @@ local function log(...)
 	end)
 end
 log("INFO load", "place", game.PlaceId, "job", game.JobId, "identity", getthreadidentity and getthreadidentity() or "?", "players", #Players:GetPlayers())
+if QX.configNote then log(QX.configNote) end
 
 -- Thread identity theory (2026-11-30, from the AA hub): requiring/calling game modules can leave the thread below identity 8, after which
 -- Obsidian calls such as Label:SetText fail with "lacking capability Plugin". fixIdentity() restores it; set getgenv().ACXNoIdFix = true to
@@ -4847,6 +4861,11 @@ task.spawn(function() -- shortcut: re-saves every 5 s instead of on change; fine
 	while alive do
 		task.wait(5)
 		if mayAutosave() then
+			if isfile(autoPath) then -- the file as it is now (the last save) becomes the good copy, if it is whole
+				local okb, txt = pcall(readfile, autoPath)
+				local okd, d = pcall(function() return game:GetService("HttpService"):JSONDecode(txt) end)
+				if okb and okd and type(d) == "table" and type(d.objects) == "table" then pcall(writefile, autoPath .. ".bak", txt) end
+			end
 			local ok, err = pcall(SaveManager.Save, SaveManager, AUTO)
 			if not ok then log("ERROR autosave", err) end
 		else
