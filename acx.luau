@@ -562,7 +562,9 @@ function FS.priority() return Toggles.SmartFarm and Toggles.SmartFarm.Value and 
 FS.needUntil, FS.pausedUntil = 0, 0
 function FS.need() FS.needUntil = os.clock() + 15 end
 function FS.pause(seconds) FS.pausedUntil = os.clock() + (seconds or 120) end -- a timeout, so an error in the paused action cannot freeze the farm
-function FS.wanted() return os.clock() >= FS.pausedUntil and (Toggles.AutoFarm.Value or (Toggles.SmartFarm and Toggles.SmartFarm.Value) or os.clock() < FS.needUntil) end
+-- Auto Summon owns the character in the overworld: the farm loop stands down while it runs, and until the team it swapped away is back (QX.summonHoldUntil, 45 s at most)
+function FS.summoning() return game.PlaceId == OVERWORLD_PLACE and Toggles.AutoSummon ~= nil and (Toggles.AutoSummon.Value or os.clock() < (QX.summonHoldUntil or 0)) end
+function FS.wanted() return os.clock() >= FS.pausedUntil and not FS.summoning() and (Toggles.AutoFarm.Value or (Toggles.SmartFarm and Toggles.SmartFarm.Value) or os.clock() < FS.needUntil) end
 -- Auto Quest sets this to { enemyId = "water_kunoichi" } or { element = "Fire" }: packs with a matching enemy are fought first (the rest only when none is around).
 -- An enemy's id is its CharacterModel's name and its element comes from CharacterDefs (checked live 2026-11-30: fire_jonin = Fire, snake_ninja = Nature).
 local questWant
@@ -767,6 +769,7 @@ Toggles.AutoSummon:OnChanged(function()
 	if not Toggles.AutoSummon.Value then
 		gemsExpected = nil
 		pcall(writefile, spentFile, tostring(spent))
+		QX.summonHoldUntil = (Toggles.TeamsOn and Toggles.TeamsOn.Value) and os.clock() + 45 or 0 -- the team loop ends the hold once the old team is back
 	end
 end)
 task.spawn(function()
@@ -4107,6 +4110,10 @@ function QX.prioStep()
 	local now = os.clock()
 	-- hold: something is mid-way and switching its toggle off would strand it (a mission run in the instance place needs the quest hub on, the equip/evolve/pickup steps pause the farm)
 	local mission = isfile(QX.missionFile) and readfile(QX.missionFile) or ""
+	do -- a mission file older than 15 min is left over (a run that ended another way); Auto Quest clears it only while it runs, so with Auto Quest off it held the list for good (2026-12-07: 15/15 raid wins, nothing joined)
+		local mid, mt = mission:match("^(%S+) (%d+)$")
+		if mid and os.time() - tonumber(mt) > 900 then pcall(writefile, QX.missionFile, "") mission = "" log("INFO priority: cleared a stale mission file", mid) end
+	end
 	if game.PlaceId ~= OVERWORLD_PLACE or raidBusy or QX.DD.active or QX.DD.changing or now < FS.pausedUntil or mission ~= "" then
 		prStatus:SetText("Now: finishing what is running")
 		-- a job that is still "mid-way" in the overworld after 12 min is stuck (GilbertXII sat in "Raid: starting" with the lobby open): rest it for 15 min so the list moves on
@@ -4361,6 +4368,7 @@ task.spawn(function()
 				local res = key and QX.applyTeam(key)
 				if res == nil then equip("previous", pt) end
 				if res ~= false then lastKey = key end
+				QX.summonHoldUntil = 0 -- the old team is back: the farm may go on
 			elseif key == "summon" and key ~= lastKey then
 				local before = prevTeam or table.clone((bind().Data and bind().Data:get("EquippedChampions")) or {})
 				local res = QX.applyTeam(key)
@@ -4370,6 +4378,7 @@ task.spawn(function()
 				local res = QX.applyTeam(key)
 				if res ~= false then lastKey = key end -- a refused change is tried again only after its back-off
 			elseif not key then lastKey = lastKey end
+			if not prevTeam and not Toggles.AutoSummon.Value then QX.summonHoldUntil = 0 end -- nothing was swapped for the summon: nothing to wait for
 			local eq = (bind().Data and bind().Data:get("EquippedChampions")) or {}
 			QX.setLabel(TeamStatus, ("Team: %d equipped. Now: %s"):format(#eq, key and (keyLabel[key] or keyLabel[key:match("^(%a+):")] or key) or "nothing to switch for"))
 		end, debug.traceback)
