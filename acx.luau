@@ -707,7 +707,7 @@ local spent = tonumber(isfile(spentFile) and readfile(spentFile)) or 0
 local pullPrice = 100 -- gems per pull until the first real pull shows the actual price
 sm:AddToggle("AutoSummon", {
 	Text = "Auto Summon",
-	Tooltip = "Summons from anywhere until your gems would drop below the reserve, then switches itself off.",
+	Tooltip = "Summons from anywhere until your gems would drop below the reserve, then switches itself off. With Auto Teams on, it wears the Summon team (Teams tab) meanwhile and puts the previous team back afterwards.",
 	Default = false,
 })
 sm:AddDropdown("SummonBanner", { Text = "Banner", Icons = NATIVE and QX.WI or nil, Labels = { alien = "First King", pirate = "Fire Devil", ninja = "Wood Sage", city = "Solo Hunter", ant = "Ant Invasion" }, Values = { "alien", "pirate", "ninja", "city", "ant" }, Default = 1 })
@@ -4175,7 +4175,7 @@ do local okT, d = pcall(function() return HS:JSONDecode(readfile(teamsFile)) end
 local function saveTeams() local okS, e = pcall(writefile, teamsFile, HS:JSONEncode(teams)) if not okS then log("ERROR teams save", tostring(e)) end end
 
 local keyLabel = {} -- key -> "Farm: Blue Planet" (status line)
-local modeMaps, mapKey = { Farm = {}, Boss = {}, Raid = {}, Tower = {} }, { Farm = {}, Boss = {}, Raid = {}, Tower = {} } -- two short dropdowns (mode, then map) instead of one long list
+local modeMaps, mapKey = { Farm = {}, Boss = {}, Raid = {}, Tower = {}, Summon = {} }, { Farm = {}, Boss = {}, Raid = {}, Tower = {}, Summon = {} } -- two short dropdowns (mode, then map) instead of one long list
 local function addKey(k, mode, l) local list = modeMaps[mode] list[#list + 1] = l mapKey[mode][l] = k keyLabel[k] = mode .. ": " .. l end
 local worlds = { "alien", "pirate", "ninja", "city", "ant" }
 addKey("farm", "Farm", "Any map")
@@ -4188,6 +4188,8 @@ addKey("raid_ban", "Raid", "A class is banned")
 addKey("tower", "Tower", "Any tower")
 addKey("tower:infinite", "Tower", "Infinite Tower")
 addKey("tower:elemental", "Tower", "Elemental Tower")
+addKey("summon", "Summon", "Summon banner")
+keyLabel.previous = "Previous team" -- not a setting: the team that was on before Auto Summon, put back when it ends
 
 local function owned(uids)
 	local g = bind()
@@ -4205,10 +4207,7 @@ end
 
 -- Equips the team for `key` (falls back to the "any" entry). Returns true when that team is on, false when it could not be, nil when there is nothing to do.
 QX.teamFail = {}
-function QX.applyTeam(key)
-	if not (Toggles.TeamsOn and Toggles.TeamsOn.Value) then return nil end
-	local want = teams[key] or teams[key:match("^(%a+):")]
-	if not want or #want == 0 then return nil end
+local function equip(key, want)
 	local team, champs, g = owned(want)
 	if #team == 0 or not (g.N and g.N.SetEquippedChampions) then return nil end
 	local eq = g.Data:get("EquippedChampions") or {}
@@ -4241,11 +4240,18 @@ function QX.applyTeam(key)
 	log("ERROR teams: the team change for", key, "was refused for 24 s")
 	return false
 end
+function QX.applyTeam(key)
+	if not (Toggles.TeamsOn and Toggles.TeamsOn.Value) then return nil end
+	local want = teams[key] or teams[key:match("^(%a+):")]
+	if not want or #want == 0 then return nil end
+	return equip(key, want)
+end
 
 -- which situation the hub is in right now (overworld only; raids set their own team before the room is made)
 local function scenario()
 	if game.PlaceId ~= OVERWORLD_PLACE or raidBusy then return nil end
 	if os.clock() < FS.pausedUntil then return nil end
+	if Toggles.AutoSummon.Value then return "summon" end -- Auto Summon owns the team while it runs (the loop below puts the old team back when it ends)
 	if Toggles.AutoRaid.Value then return nil end
 	if Toggles.AutoBoss.Value then return "boss:" .. tostring(Options.BossWorld.Value) end
 	if Toggles.AutoFarm.Value or Toggles.SmartFarm.Value then
@@ -4260,7 +4266,7 @@ tm:AddToggle("TeamsOn", { Text = "Auto Teams", Default = false })
 local mapIcons = { ["Marines"] = QX.WI.pirate, ["Curse City"] = QX.WI.city } -- tiles instead of a pop-up list: a list opened near the bottom ran past the window and could not be clicked (owner 2026-12-04)
 for _, w in worlds do mapIcons[QX.WL[w]] = QX.WI[w] end
 mapIcons["A class is banned"] = "rbxassetid://72385716590284" -- the game's Vanguard class icon (Theme.Asset.class_icon.Vanguard), crossed out by the tile
-tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid", "Tower" }, Default = 1 })
+tm:AddDropdown("TeamMode", { Text = "Mode", Values = { "Farm", "Boss", "Raid", "Tower", "Summon" }, Default = 1 })
 tm:AddDropdown("TeamMap", { Text = "Map", Values = modeMaps.Farm, Default = 1, Icons = NATIVE and mapIcons or nil, Crossed = { ["A class is banned"] = true } })
 local TeamStatus = tm:AddLabel("Team: not changed yet", true)
 local slotMax = 5
@@ -4324,12 +4330,25 @@ tm:AddButton("Clear this situation", function() teams[curKey()] = nil saveTeams(
 showTeam()
 
 local lastKey
+local prevTeam -- the team that was on when Auto Summon took over; nil when nothing was swapped for it
 task.spawn(function()
 	waitReady()
 	while alive do
 		local okW, errW = xpcall(function()
 			local key = Toggles.TeamsOn.Value and scenario()
-			if key and key ~= lastKey then
+			if prevTeam and not (Toggles.TeamsOn.Value and Toggles.AutoSummon.Value) and game.PlaceId == OVERWORLD_PLACE and not raidBusy then
+				-- Auto Summon ended: the team of whatever runs next, else the team that was on before
+				local pt = prevTeam
+				prevTeam, lastKey = nil, nil
+				local res = key and QX.applyTeam(key)
+				if res == nil then equip("previous", pt) end
+				if res ~= false then lastKey = key end
+			elseif key == "summon" and key ~= lastKey then
+				local before = prevTeam or table.clone((bind().Data and bind().Data:get("EquippedChampions")) or {})
+				local res = QX.applyTeam(key)
+				if res ~= nil then prevTeam = before end -- only remembered when a summon team is set
+				if res ~= false then lastKey = key end
+			elseif key and key ~= lastKey then
 				local res = QX.applyTeam(key)
 				if res ~= false then lastKey = key end -- a refused change is tried again only after its back-off
 			elseif not key then lastKey = lastKey end
